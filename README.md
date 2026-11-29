@@ -173,3 +173,9 @@ The `init-db` command includes an additive compatibility repair for existing `in
 
 ## V3.2 validation notes
 Python syntax compilation, AST parsing, Jinja parsing and ZIP integrity are checked for this release. The packaging environment does not have Flask installed, so the full Flask test suite and live PostgreSQL/Render integration could not be executed here. Test against a separate database before production deployment.
+
+
+### V3.2.1 existing notification-table compatibility repair
+The `init-db` command now checks the existing `in_app_notification` table against all columns used by the current model: `recipient_user_id`, `title`, `body`, `target_url`, `created_at`, and `read_at`. Any missing columns are added in place. Where available, legacy recipient values (`user_id` or `recipient_id`) are copied into `recipient_user_id`; legacy message text (`message` or `content`) is copied into `body`. Existing rows are retained, and empty/default values are applied only where required for compatibility. No notification table or financial table is dropped or recreated.
+
+For Render, retain the Start Command: `flask --app wsgi.py init-db && gunicorn wsgi:app`. The schema repair runs only when `init-db` executes. Back up the production database before deployment.

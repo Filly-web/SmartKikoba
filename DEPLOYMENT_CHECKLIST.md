@@ -62,3 +62,7 @@ If upgrading an existing V3.0/V3.1 database where `in_app_notification` already 
 11. Test first in a separate test database before relying on the portal for live financial reporting.
 
 V3.2 adds an additive `contribution_minimum_history` table, created by the existing `init-db` command. It stores the effective-month history for SHARE/SOCIAL minimums. Existing financial tables and records are retained.
+
+
+## V3.2.1 notification schema compatibility repair
+The startup `init-db` command now additively checks all columns required by the current `in_app_notification` model (`recipient_user_id`, `title`, `body`, `target_url`, `created_at`, and `read_at`). It backfills compatible legacy recipient/message columns where available and preserves existing rows. It does not drop or recreate the notification table or any financial tables. Ensure the Render Start Command is `flask --app wsgi.py init-db && gunicorn wsgi:app`. Back up PostgreSQL before deploying.

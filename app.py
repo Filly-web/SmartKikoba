@@ -1873,14 +1873,41 @@ def create_app():
         inspector = inspect(db.engine)
         if "in_app_notification" in inspector.get_table_names():
             notification_columns = {c["name"] for c in inspector.get_columns("in_app_notification")}
-            if "recipient_user_id" not in notification_columns:
-                # Earlier deployments may have stored the recipient as user_id.
-                # Additive ALTER preserves all existing notification rows.
-                with db.engine.begin() as conn:
-                    conn.execute(text("ALTER TABLE in_app_notification ADD COLUMN recipient_user_id INTEGER"))
-                    if "user_id" in notification_columns:
-                        conn.execute(text("UPDATE in_app_notification SET recipient_user_id = user_id WHERE recipient_user_id IS NULL"))
+            # Older deployments may have an incomplete notification table. Add
+            # every model column that is absent; never drop or recreate the table.
+            # New columns stay nullable where legacy rows cannot be backfilled.
+            notification_additions = {
+                "recipient_user_id": "INTEGER",
+                "title": "VARCHAR(180)",
+                "body": "VARCHAR(1000)",
+                "target_url": "VARCHAR(500) DEFAULT '/'",
+                "created_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+                "read_at": "TIMESTAMP",
+            }
             with db.engine.begin() as conn:
+                for column_name, column_ddl in notification_additions.items():
+                    if column_name not in notification_columns:
+                        conn.execute(text(
+                            f"ALTER TABLE in_app_notification ADD COLUMN {column_name} {column_ddl}"
+                        ))
+                # Copy compatible values from legacy column names when present.
+                refreshed_columns = notification_columns | set(notification_additions)
+                if "recipient_user_id" in refreshed_columns:
+                    legacy_recipient = next((name for name in ("user_id", "recipient_id") if name in notification_columns), None)
+                    if legacy_recipient:
+                        conn.execute(text(f"UPDATE in_app_notification SET recipient_user_id = {legacy_recipient} WHERE recipient_user_id IS NULL"))
+                if "body" in refreshed_columns:
+                    if "message" in notification_columns:
+                        conn.execute(text("UPDATE in_app_notification SET body = message WHERE body IS NULL AND message IS NOT NULL"))
+                    elif "content" in notification_columns:
+                        conn.execute(text("UPDATE in_app_notification SET body = content WHERE body IS NULL AND content IS NOT NULL"))
+                    conn.execute(text("UPDATE in_app_notification SET body = '' WHERE body IS NULL"))
+                if "title" in refreshed_columns:
+                    conn.execute(text("UPDATE in_app_notification SET title = 'Notification' WHERE title IS NULL"))
+                if "target_url" in refreshed_columns:
+                    conn.execute(text("UPDATE in_app_notification SET target_url = '/' WHERE target_url IS NULL"))
+                if "created_at" in refreshed_columns:
+                    conn.execute(text("UPDATE in_app_notification SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_in_app_notification_recipient_user_id ON in_app_notification (recipient_user_id)"))
         admin_username=os.getenv("BOOTSTRAP_ADMIN_USERNAME","admin").strip() or "admin"
         if not User.query.filter_by(username=admin_username).first():
