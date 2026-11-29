@@ -66,3 +66,11 @@ V3.2 adds an additive `contribution_minimum_history` table, created by the exist
 
 ## V3.2.1 notification schema compatibility repair
 The startup `init-db` command now additively checks all columns required by the current `in_app_notification` model (`recipient_user_id`, `title`, `body`, `target_url`, `created_at`, and `read_at`). It backfills compatible legacy recipient/message columns where available and preserves existing rows. It does not drop or recreate the notification table or any financial tables. Ensure the Render Start Command is `flask --app wsgi.py init-db && gunicorn wsgi:app`. Back up PostgreSQL before deploying.
+
+## V3.2.2 – Administrator reset dependency fix
+- The administrator reset now inspects the live database foreign-key relationships and deletes operational tables in child-before-parent order.
+- This includes legacy database tables such as `contribution_obligation`, even if they are not mapped by the current application code.
+- Administrator accounts, system settings and effective-dated contribution minimum history are preserved. User-to-member links are detached and non-administrator accounts are deactivated.
+- All deletions run in the existing database transaction. Any failure rolls back the complete reset.
+- No tables are dropped, recreated, or have foreign-key checks disabled.
+- Back up the Render PostgreSQL database before using the reset function. The reset is destructive to operational/member/financial records by design.
