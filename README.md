@@ -187,3 +187,12 @@ SHARE and SOCIAL minimum contribution obligations and related overdue calculatio
 
 ### November 2026 fixed contribution targets
 November 2026 contribution status displays a fixed target of TZS 80,000 SHARE and TZS 20,000 SOCIAL per member for the month, split evenly across four weeks (TZS 20,000 SHARE and TZS 5,000 SOCIAL per week). Actual posted transactions and weekly allocations are shown against these targets. November targets are informational only: they do not create SHARE/SOCIAL overdue obligations or notifications. Loan instalment arrears continue to be calculated normally. From 1 December 2026, the system applies the effective-dated SHARE and SOCIAL minimums configured in Group Settings; changes made for December or later do not alter the November targets.
+
+## V3.2.5 – Loan tracking role permissions
+- Members have view-only access to their own loan records, repayment schedule, balances, and loan receipt.
+- The loan issuance form is displayed only to Administrator, Chairman, Secretary, and Treasurer.
+- The loan creation POST endpoint rejects every role outside those leader roles, including direct/manual requests.
+- Repayment allocation controls are displayed only to Administrator, Chairman, Secretary, and Treasurer.
+- The repayment allocation endpoint is protected by the same leader-only role restriction.
+- Members cannot issue loans or allocate loan repayments; their existing loan application workflow remains separate.
+- Accountant access to loan tracking is read-only; loan issuance and repayment allocation are leader-only.

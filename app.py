@@ -772,7 +772,10 @@ def create_app():
     @app.route("/loans",methods=["GET","POST"])
     @login_required
     def loans():
-        if request.method=="POST" and current_user().role=="Member": abort(403)
+        # Members have view-only access. Loan issuance is restricted to group leaders.
+        loan_leader_roles = ["Administrator", "Chairman", "Secretary", "Treasurer"]
+        if request.method == "POST" and current_user().role not in loan_leader_roles:
+            abort(403)
         if request.method=="POST":
             d=date.fromisoformat(request.form["disbursement_date"]); first=date.fromisoformat(request.form["first_due"])
             if d<date(2026,11,1): flash("For opening loans dated on or before 30 October 2026, use the Outstanding Loans upload. New loans can be posted from 1 November 2026 onward.","danger"); return redirect(url_for("loans"))
@@ -818,7 +821,7 @@ def create_app():
         pdf.save(); buff.seek(0)
         return send_file(buff,mimetype="application/pdf",as_attachment=True,download_name=f"{loan.loan_no}_Loan_Receipt.pdf")
     @app.route("/loans/<int:loan_id>/repay",methods=["POST"])
-    @roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")
+    @roles_required("Administrator","Chairman","Secretary","Treasurer")
     def repay(loan_id):
         loan=db.get_or_404(Loan,loan_id)
         try:
