@@ -1,21 +1,20 @@
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-
-def test_repayment_history_mismatch_is_a_finding_not_hard_rejection():
-    source = (ROOT / "app.py").read_text()
-    assert "Repayment History totals TZS" in source
-    assert "soft_findings.append" in source
-    assert "if soft_findings and not approved_review:" in source
-    assert "history_usable" in source
-
-def test_optional_history_falls_back_to_cumulative_snapshot_once():
-    source = (ROOT / "app.py").read_text()
-    assert "if not hrows:" in source
-    assert "if history_usable.get(x[\"no\"],False) else []" in source
-    assert "only cumulative Loan Register totals will be posted" in source
-
-def test_money_parser_accepts_commas_tzs_and_dash():
-    source = (ROOT / "app.py").read_text()
-    assert 'raw.replace(",", "").replace("TZS", "").replace("tzs", "")' in source
-    assert 'raw in ("", "-")' in source
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">FINANCE SETUP</div><h2 class="page-title">Opening balances & historical uploads</h2></div></div>
+<div class="alert alert-info">This version uses <strong>31 October 2026</strong> as the member contribution opening position and <strong>30 October 2026</strong> as the individual loan snapshot date. Upload individual outstanding loans separately so each repayment deadline can be tracked.</div>
+<div class="row g-3 mb-3">
+  <div class="col-lg-6"><div class="panel h-100"><h5>1. Upload member balances as at 31 October 2026</h5>
+    <p class="small text-muted">Enter SHARE, SOCIAL, unpaid penalties and other member balances. Do not enter aggregate loan principal or interest here; each outstanding loan must be uploaded separately below.</p>
+    <a class="btn btn-outline-primary btn-sm mb-3" href="{{url_for('opening_template')}}">Download opening balance template</a>
+    <div class="alert alert-info py-2 small">M-Koba opening cash is calculated automatically: opening SHARE + SOCIAL balances, less historical loan disbursements, plus historical principal and interest repayments. Do not enter a separate wallet balance. Outstanding loan balances and unpaid penalties are not cash.</div><form method="post" action="{{url_for('opening_upload')}}" enctype="multipart/form-data"><label>Opening balance date</label><input class="form-control mb-2" type="date" name="opening_date" value="2026-10-31" required><label>Excel file (.xlsx)</label><input class="form-control mb-3" type="file" name="file" accept=".xlsx" required><button class="btn btn-primary">Upload 31 October balances</button></form>
+  </div></div>
+  <div class="col-lg-6"><div class="panel h-100"><h5>2. Import ALL historical loans as at 30 October 2026</h5>
+    <p class="small text-muted">Include every loan: active, partly paid and fully repaid/closed. One row per loan. Enter total amount paid and, where available, split it into interest collected and principal repaid. The system records interest income and principal recovery separately and tracks remaining instalment deadlines.</p>
+    <a class="btn btn-outline-primary btn-sm mb-3" href="{{url_for('loan_opening_template')}}">Download all-loans import template</a>
+    <form method="post" action="{{url_for('loan_opening_upload')}}" enctype="multipart/form-data"><label>Historical loan register Excel (.xlsx)</label><input class="form-control mb-3" type="file" name="file" accept=".xlsx" required><button class="btn btn-primary">Import all historical loans</button></form>
+    <div class="note mt-3">Partial instalment payments are accepted. Any unusual instalment count, amount or closed-loan balance is recorded as a finding and held for Administrator approval before posting. Fully paid loans are retained with Closed status. Complete the optional Repayment History sheet with actual receipt dates and M-Koba transaction IDs for transaction-level matching. If that history is unavailable, cumulative paid amounts are recorded as at 30 October 2026.</div>
+  </div></div>
+</div>
+<div class="panel mb-3"><h5>3. Upload transactions after 31 October 2026</h5><p class="small text-muted">Use this for contributions, new loans and repayments dated from 1 November 2026 onwards. Upload contributions and loans before their related repayments.</p><a class="btn btn-outline-primary btn-sm mb-3" href="{{url_for('historical_template')}}">Download historical transactions template</a><form method="post" action="{{url_for('historical_upload')}}" enctype="multipart/form-data"><label>Historical transactions Excel (.xlsx)</label><input class="form-control mb-3" type="file" name="file" accept=".xlsx" required><button class="btn btn-primary">Upload historical transactions</button></form></div>
+<div class="panel mb-3"><h5>Opening balance batches</h5>{% for b in batches %}<div class="batch-row"><div><b>{{b.batch_ref}}</b><div class="small text-muted">Opening date: {{b.opening_date.strftime('%d %b %Y')}} · {{b.items|length}} member balances · Calculated M-Koba opening balance {% if b.status=='Approved' %}{{fmt(batch_cash.get(b.id,0))}}{% else %}Pending approval{% endif %}</div></div><span class="status">{{b.status}}</span>{% if b.status=='Draft' and user.role in ['Chairman','Administrator'] %}<form method="post"><input type="hidden" name="action" value="approve"><input type="hidden" name="batch_id" value="{{b.id}}"><button class="btn btn-sm btn-success">Approve opening</button></form>{% endif %}</div>{% else %}<p class="text-muted">No opening batches.</p>{% endfor %}</div>
+{% endblock %}

@@ -1,5 +1,31 @@
-{% extends "base.html" %}{% block title %}Contribution Reports · Visionaries{% endblock %}{% block content %}
-<div class="page-heading"><div><div class="eyebrow">SAVINGS TRANSPARENCY</div><h2 class="page-title">Contribution reports</h2><p class="text-muted mb-0">Download monthly statements or the complete contribution history.</p></div></div>
-<div class="row g-3"><div class="col-xl-7"><div class="panel"><h5>Choose report period</h5><form id="reportForm" class="row g-3" method="get"><div class="col-md-6"><label>From date</label><input class="form-control" type="date" name="start"></div><div class="col-md-6"><label>To date</label><input class="form-control" type="date" name="end"></div>{% if user.role!='Member' %}<div class="col-12"><label>Member (optional)</label><select class="form-select" name="member_id"><option value="">All members</option>{% for m in members %}<option value="{{m.id}}">{{m.member_no}} · {{m.full_name}}</option>{% endfor %}</select></div>{% endif %}<div class="col-12"><div class="d-flex flex-wrap gap-2"><button type="button" class="btn btn-primary" onclick="setMonth()">This month</button><button type="button" class="btn btn-outline-primary" onclick="setAll()">Full contribution history</button></div></div></form></div></div><div class="col-xl-5"><div class="panel h-100"><h5>Download format</h5><p class="text-muted small">Excel includes a member summary and individual transaction details. PDF provides a print-friendly member summary.</p><div class="d-grid gap-2"><button class="btn btn-success" onclick="downloadReport('xlsx')">Download Excel report</button><button class="btn btn-outline-secondary" onclick="downloadReport('pdf')">Download PDF report</button></div><div class="note mt-3">Reports include posted SHARE, SOCIAL and PENALTY contributions. Reversed transactions are excluded from the contribution totals.</div></div></div></div>
-<script>function params(){return new URLSearchParams(new FormData(document.getElementById('reportForm')))}function setMonth(){let d=new Date(),a=new Date(d.getFullYear(),d.getMonth(),1),b=new Date(d.getFullYear(),d.getMonth()+1,0);document.querySelector('[name=start]').value=a.toISOString().slice(0,10);document.querySelector('[name=end]').value=b.toISOString().slice(0,10)}function setAll(){document.querySelector('[name=start]').value='';document.querySelector('[name=end]').value=''}function downloadReport(ext){let p=params();window.location='{{url_for("contribution_report_xlsx")}}'.replace('export.xlsx','export.'+ext)+'?'+p.toString()}</script>
-{% endblock %}
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+APP=(ROOT/"app.py").read_text(encoding="utf-8")
+BASE=(ROOT/"templates"/"base.html").read_text(encoding="utf-8")
+CONTRIB=(ROOT/"templates"/"contributions.html").read_text(encoding="utf-8")
+
+def test_separate_monthly_share_and_social_minimums_are_configurable():
+    assert '"minimum_share","minimum_social"' in APP
+    assert 'name="minimum_share"' in (ROOT/"templates"/"settings.html").read_text()
+    assert 'name="minimum_social"' in (ROOT/"templates"/"settings.html").read_text()
+
+def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_are_calculated():
+    assert 'request.form.getlist("weeks")' in APP
+    assert 'class ContributionWeekAllocation(db.Model)' in APP
+    assert 'max(Decimal("0"),due-paid)' in APP
+    assert 'ContributionWeekAllocation.query.filter_by' in APP
+
+def test_in_app_notifications_and_portal_messages_are_present():
+    assert 'class InAppNotification(db.Model)' in APP
+    assert 'class PortalMessage(db.Model)' in APP
+    assert 'def notifications()' in APP and 'def messages()' in APP
+    assert 'New loan application' in APP
+    assert "notifications" in BASE and "messages" in BASE
+
+def test_member_loan_repayment_remains_leader_only():
+    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")' in APP.split('def repay(loan_id):',1)[0][-250:]
+
+def test_member_financial_export_is_scoped_and_contains_opening_and_loan_details():
+    export=APP.split('def export_report():',1)[1].split('@app.route("/contributions/reports")',1)[0]
+    assert 'if u.role=="Member" and not mid: abort(403)' in export
+    assert 'Opening Balances' in export and 'Loan Position' in export and 'Contribution Transactions' in export
