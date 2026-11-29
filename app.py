@@ -1831,31 +1831,63 @@ def create_app():
                 flash("Reset cancelled. Type the exact confirmation phrase to proceed.","danger")
                 return redirect(url_for("reset_operational_data"))
             try:
-                # Keep user accounts and group settings to avoid locking the group out.
-                # Clear all member and financial/operational records only.
-                # Remove applications first because approved applications may reference loans.
-                LoanApplication.query.delete(synchronize_session=False)
-                LoanImportReview.query.delete(synchronize_session=False)
-                ContributionWeekAllocation.query.delete(synchronize_session=False)
-                PortalMessage.query.delete(synchronize_session=False)
-                InAppNotification.query.delete(synchronize_session=False)
-                Transaction.query.delete(synchronize_session=False)
-                LoanInstallment.query.delete(synchronize_session=False)
-                Loan.query.delete(synchronize_session=False)
-                OpeningBalance.query.delete(synchronize_session=False)
-                OpeningBatch.query.delete(synchronize_session=False)
-                MpesaReconciliation.query.delete(synchronize_session=False)
-                CashMovement.query.delete(synchronize_session=False)
-                ContributionPeriod.query.delete(synchronize_session=False)
-                User.query.update({User.member_id:None},synchronize_session=False)
-                User.query.filter(User.role!="Administrator").update({User.active:False},synchronize_session=False)
-                Member.query.delete(synchronize_session=False)
+                # Preserve authentication, configuration and the effective-dated
+                # contribution minimum history. Clear every other table in a
+                # database-discovered child-before-parent order. This also
+                # handles legacy tables (for example contribution_obligation)
+                # that may exist in PostgreSQL but are not mapped in this build.
+                from sqlalchemy import inspect as sa_inspect, text as sa_text
+                connection = db.session.connection()
+                inspector = sa_inspect(connection)
+                table_names = inspector.get_table_names()
+                protected = {"user", "setting", "contribution_minimum_history"}
+                # User.member_id points to Member, so detach accounts first.
+                if "user" in table_names and "member" in table_names:
+                    user_cols = {c["name"] for c in inspector.get_columns("user")}
+                    if "member_id" in user_cols:
+                        connection.execute(sa_text("UPDATE \"user\" SET member_id = NULL"))
+                # Build child -> parent dependencies from the live database,
+                # not only ORM metadata, so old schema tables are included.
+                children = {name: set() for name in table_names}
+                for child in table_names:
+                    for fk in inspector.get_foreign_keys(child):
+                        parent = fk.get("referred_table")
+                        if parent in children and parent != child:
+                            children[parent].add(child)
+                ordered, visiting, visited = [], set(), set()
+                def visit(table):
+                    if table in visited or table in protected:
+                        return
+                    if table in visiting:
+                        return
+                    visiting.add(table)
+                    for child in sorted(children.get(table, ())):
+                        visit(child)
+                    visiting.remove(table)
+                    visited.add(table)
+                    ordered.append(table)
+                # Visiting every parent recursively yields dependent tables first.
+                for table in sorted(table_names):
+                    visit(table)
+                preparer = db.engine.dialect.identifier_preparer
+                for table in ordered:
+                    quoted = preparer.quote(table)
+                    connection.execute(sa_text(f"DELETE FROM {quoted}"))
+                # Keep administrator accounts active; deactivate other logins
+                # while retaining their records for controlled re-assignment.
+                if "user" in table_names:
+                    user_table = preparer.quote("user")
+                    role_col = preparer.quote("role")
+                    active_col = preparer.quote("active")
+                    connection.execute(sa_text(
+                        f"UPDATE {user_table} SET {active_col} = FALSE WHERE {role_col} != 'Administrator'"
+                    ))
                 db.session.commit()
                 session.clear()
-                flash("All member profiles, loan applications and operational financial records have been cleared. Administrator account(s) and group settings were retained; non-administrator accounts were deactivated.","success")
+                flash("Operational records and member profiles have been cleared. Administrator accounts, system settings and contribution-rate history were retained; non-administrator accounts were deactivated.","success")
                 return redirect(url_for("login"))
             except Exception as e:
-                db.session.rollback(); flash(f"Reset failed; database transaction was rolled back. {e}","danger")
+                db.session.rollback(); flash(f"Reset failed; database transaction was rolled back. No partial reset was committed. Details: {e}","danger")
         return render_template("reset_data.html")
 
     @app.cli.command("init-db")
