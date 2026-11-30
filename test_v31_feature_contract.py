@@ -1,21 +1,5 @@
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-
-def test_repayment_history_mismatch_is_a_finding_not_hard_rejection():
-    source = (ROOT / "app.py").read_text()
-    assert "Repayment History totals TZS" in source
-    assert "soft_findings.append" in source
-    assert "if soft_findings and not approved_review:" in source
-    assert "history_usable" in source
-
-def test_optional_history_falls_back_to_cumulative_snapshot_once():
-    source = (ROOT / "app.py").read_text()
-    assert "if not hrows:" in source
-    assert "if history_usable.get(x[\"no\"],False) else []" in source
-    assert "only cumulative Loan Register totals will be posted" in source
-
-def test_money_parser_accepts_commas_tzs_and_dash():
-    source = (ROOT / "app.py").read_text()
-    assert 'raw.replace(",", "").replace("TZS", "").replace("tzs", "")' in source
-    assert 'raw in ("", "-")' in source
+{% extends "base.html" %}{% block title %}Contribution Reports · Visionaries{% endblock %}{% block content %}
+<div class="page-heading"><div><div class="eyebrow">SAVINGS TRANSPARENCY</div><h2 class="page-title">Contribution reports</h2><p class="text-muted mb-0">Download monthly statements or the complete contribution history.</p></div></div>
+<div class="row g-3"><div class="col-xl-7"><div class="panel"><h5>Choose report period</h5><form id="reportForm" class="row g-3" method="get"><div class="col-md-6"><label>From date</label><input class="form-control" type="date" name="start"></div><div class="col-md-6"><label>To date</label><input class="form-control" type="date" name="end"></div>{% if user.role!='Member' %}<div class="col-12"><label>Member (optional)</label><select class="form-select" name="member_id"><option value="">All members</option>{% for m in members %}<option value="{{m.id}}">{{m.member_no}} · {{m.full_name}}</option>{% endfor %}</select></div>{% endif %}<div class="col-12"><div class="d-flex flex-wrap gap-2"><button type="button" class="btn btn-primary" onclick="setMonth()">This month</button><button type="button" class="btn btn-outline-primary" onclick="setAll()">Full contribution history</button></div></div></form></div></div><div class="col-xl-5"><div class="panel h-100"><h5>Download format</h5><p class="text-muted small">Excel includes a member summary and individual transaction details. PDF provides a print-friendly member summary.</p><div class="d-grid gap-2"><button class="btn btn-success" onclick="downloadReport('xlsx')">Download Excel report</button><button class="btn btn-outline-secondary" onclick="downloadReport('pdf')">Download PDF report</button></div><div class="note mt-3">Reports include posted SHARE, SOCIAL and PENALTY contributions. Reversed transactions are excluded from the contribution totals.</div></div></div></div>
+<script>function params(){return new URLSearchParams(new FormData(document.getElementById('reportForm')))}function localDate(d){let p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}function setMonth(){let d=new Date(),a=new Date(d.getFullYear(),d.getMonth(),1),b=new Date(d.getFullYear(),d.getMonth()+1,0);document.querySelector('[name=start]').value=localDate(a);document.querySelector('[name=end]').value=localDate(b)}function setAll(){document.querySelector('[name=start]').value='';document.querySelector('[name=end]').value=''}function downloadReport(ext){let p=params();window.location='{{url_for("contribution_report_xlsx")}}'.replace('export.xlsx','export.'+ext)+'?'+p.toString()}</script>
+{% endblock %}

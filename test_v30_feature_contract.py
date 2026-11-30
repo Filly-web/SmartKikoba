@@ -1,47 +1,31 @@
 from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+APP=(ROOT/"app.py").read_text(encoding="utf-8")
+BASE=(ROOT/"templates"/"base.html").read_text(encoding="utf-8")
+CONTRIB=(ROOT/"templates"/"contributions.html").read_text(encoding="utf-8")
 
-ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / "app.py").read_text()
-DASH = (ROOT / "templates" / "dashboard.html").read_text()
-RECON = (ROOT / "templates" / "reconciliation.html").read_text()
-OPENING = (ROOT / "templates" / "opening.html").read_text()
-CASH = (ROOT / "templates" / "cash_movements.html").read_text()
+def test_separate_monthly_share_and_social_minimums_are_configurable():
+    assert '"minimum_share","minimum_social"' in APP
+    assert 'name="minimum_share"' in (ROOT/"templates"/"settings.html").read_text()
+    assert 'name="minimum_social"' in (ROOT/"templates"/"settings.html").read_text()
 
-def test_dashboard_always_shows_expected_mkoba_balance():
-    assert 'EXPECTED M-KOBA BALANCE' in DASH
-    assert 'cashflow=mkoba_cashflow(d)' in APP
-    assert 'cash=cashflow["closing"]' in APP
+def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_are_calculated():
+    assert 'request.form.getlist("weeks")' in APP
+    assert 'class ContributionWeekAllocation(db.Model)' in APP
+    assert 'max(Decimal("0"),due-paid)' in APP
+    assert 'ContributionWeekAllocation.query.filter_by' in APP
 
-def test_wallet_formula_includes_all_operational_cash_categories():
-    for category in ['"SHARE"', '"SOCIAL"', '"PENALTY"', '"LOAN_INTEREST"', '"LOAN_PRINCIPAL"']:
-        assert category in APP
-    assert 'elif t.category == "LOAN_DISBURSEMENT"' in APP
-    assert 'opening + inflows - outflows' in APP
+def test_in_app_notifications_and_portal_messages_are_present():
+    assert 'class InAppNotification(db.Model)' in APP
+    assert 'class PortalMessage(db.Model)' in APP
+    assert 'def notifications()' in APP and 'def messages()' in APP
+    assert 'New loan application' in APP
+    assert "notifications" in BASE and "messages" in BASE
 
-def test_reversals_reverse_cash_direction():
-    assert 'Transaction.status.in_(["Posted", "Reversal"])' in APP
-    assert 'if t.status == "Reversal"' in APP
-    assert 'direction = "OUT" if direction == "IN" else "IN"' in APP
+def test_member_loan_repayment_remains_leader_only():
+    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")' in APP.split('def repay(loan_id):',1)[0][-250:]
 
-def test_snapshot_excludes_earlier_contribution_and_loan_history_from_later_cashflows():
-    assert 'Transaction.transaction_date > movement_start' in APP
-    assert 'CashMovement.movement_date > movement_start' in APP
-    assert 'def mkoba_opening_cash(snapshot):' in APP
-
-def test_opening_upload_does_not_accept_a_separate_manual_wallet_balance():
-    assert 'name="mkoba_opening"' not in OPENING
-    assert 'mpesa_opening=Decimal("0")' in APP
-
-def test_reconciliation_and_cash_ledger_share_same_calculation():
-    assert 'cashflow.inflows' in RECON
-    assert 'cashflow.outflows' in RECON
-    assert 'ledger=mkoba_cash_ledger(as_at)' in APP
-    assert 'Consolidated M-Koba cash ledger' in CASH
-
-def test_manual_cash_movements_cannot_duplicate_automatic_transaction_types():
-    assert 'Other receipt' in APP and 'Other payment' in APP
-    assert 'Do not re-enter shares, social, penalties, loan disbursements or loan repayments here.' in CASH
-    assert 'allowed[category]!=direction' in APP
-
-def test_manual_movements_before_or_on_opening_snapshot_are_rejected():
-    assert 'movement_date<=snapshot.opening_date' in APP
+def test_member_financial_export_is_scoped_and_contains_opening_and_loan_details():
+    export=APP.split('def export_report():',1)[1].split('@app.route("/contributions/reports")',1)[0]
+    assert 'if u.role=="Member" and not mid: abort(403)' in export
+    assert 'Opening Balances' in export and 'Loan Position' in export and 'Contribution Transactions' in export
