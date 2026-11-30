@@ -196,3 +196,13 @@ November 2026 contribution status displays a fixed target of TZS 80,000 SHARE an
 - The repayment allocation endpoint is protected by the same leader-only role restriction.
 - Members cannot issue loans or allocate loan repayments; their existing loan application workflow remains separate.
 - Accountant access to loan tracking is read-only; loan issuance and repayment allocation are leader-only.
+
+## V3.2.6 dashboard and November contribution reminders
+
+- Leaders and administrators retain the group dashboard and can select an individual member to view that member's weekly SHARE/SOCIAL payments for the selected month, monthly totals, and outstanding loan principal/interest.
+- November 2026 contribution requirements are enforced as fixed monthly amounts: SHARE TZS 80,000 (TZS 20,000 per week) and SOCIAL TZS 20,000 (TZS 5,000 per week). Unpaid weekly balances become overdue after the 7th, 14th, 21st and final calendar day respectively.
+- From December 2026 onward, effective-dated Group Settings continue to determine monthly contribution requirements.
+- In-app reminders are created one day before each weekly due date and every day after the due date while the weekly balance remains unpaid. Notifications go to the member's active portal account (if linked) and active leaders/administrators. Repeated execution on the same date does not duplicate a reminder.
+- A Render Cron service is included in `render.yaml` and runs daily at 03:00 UTC (06:00 Tanzania time) using `flask --app wsgi.py send-contribution-reminders`. Configure the Cron service's `DATABASE_URL` to the same existing production database URL used by the web service and retain the same `SECRET_KEY`. Render Cron services may incur a separate charge; the web service and existing database must not be replaced.
+- The reminder dispatcher can also be run manually with `flask --app wsgi.py send-contribution-reminders`.
+- No financial records are deleted or reset by this update; no new database tables are required.
