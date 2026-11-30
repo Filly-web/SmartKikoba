@@ -200,16 +200,6 @@ class ContributionWeekAllocation(db.Model):
     transaction = db.relationship("Transaction")
     member = db.relationship("Member")
 
-class InAppNotification(db.Model):
-    id = db.Column(db.Integer, primary_key=True)
-    recipient_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
-    title = db.Column(db.String(180), nullable=False)
-    body = db.Column(db.String(1000), nullable=False)
-    target_url = db.Column(db.String(500), default="/")
-    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
-    read_at = db.Column(db.DateTime)
-    recipient = db.relationship("User")
-
 class PortalMessage(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     sender_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
@@ -620,50 +610,6 @@ def contribution_weekly_paid(member, period, category, week_no):
             paid += money(tx.amount)
     return paid
 
-def dispatch_contribution_reminders(as_at=None):
-    """Create idempotent in-app reminders one day before and every day after weekly due dates."""
-    as_at = as_at or date.today()
-    if as_at < date(2026, 11, 1):
-        return 0
-    members = Member.query.filter_by(active=True).order_by(Member.member_no).all()
-    leaders = User.query.filter(User.active.is_(True), User.role.in_(["Administrator", "Chairman", "Secretary", "Treasurer"])).all()
-    created = 0
-    month_start = date(as_at.year, as_at.month, 1)
-    month_end = date(as_at.year, as_at.month, monthrange(as_at.year, as_at.month)[1])
-    period = month_start.strftime("%Y-%m")
-    minimums = contribution_minimums_for_period(month_start)
-    due_dates = [date(as_at.year, as_at.month, min(day, month_end.day)) for day in (7, 14, 21, month_end.day)]
-    for member in members:
-        member_users = User.query.filter_by(member_id=member.id, active=True).all()
-        recipients = {u.id: u for u in leaders + member_users}
-        for category in ("SHARE", "SOCIAL"):
-            monthly = money(minimums[category])
-            weekly = (monthly / Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
-            for week_no, due_date in enumerate(due_dates, 1):
-                if member.joined_on and due_date < member.joined_on:
-                    continue
-                # Only issue the advance reminder exactly one day before; then repeat daily
-                # after the deadline until the outstanding amount is cleared.
-                if not (as_at == due_date - timedelta(days=1) or as_at > due_date):
-                    continue
-                required = monthly - weekly * Decimal("3") if week_no == 4 else weekly
-                paid = contribution_weekly_paid(member, period, category, week_no)
-                outstanding = max(Decimal("0"), required - paid)
-                if outstanding <= 0:
-                    continue
-                advance = as_at < due_date
-                title = "Contribution due tomorrow" if advance else "Overdue contribution reminder"
-                body = (f"{member.full_name} · {category} · Week {week_no} · due {due_date:%d %b %Y} · "
-                        f"outstanding TZS {fmt(outstanding)} · reminder {as_at:%Y-%m-%d}.")
-                target = f"/contributions/weekly-status?period={period}"
-                for recipient in recipients.values():
-                    exists = InAppNotification.query.filter_by(recipient_user_id=recipient.id, title=title, body=body).first()
-                    if not exists:
-                        db.session.add(InAppNotification(recipient_user_id=recipient.id, title=title, body=body, target_url=target))
-                        created += 1
-    if created:
-        db.session.commit()
-    return created
 
 def create_app():
     app=Flask(__name__)
@@ -678,8 +624,7 @@ def create_app():
     @app.context_processor
     def inject():
         u=current_user()
-        unread=InAppNotification.query.filter_by(recipient_user_id=u.id,read_at=None).count() if u else 0
-        return {"user":u,"fmt":fmt,"today":date.today(),"unread_notifications":unread}
+        return {"user":u,"fmt":fmt,"today":date.today()}
     @app.route("/")
     def home():
         if not current_user(): return redirect(url_for("login"))
@@ -700,7 +645,6 @@ def create_app():
         cashflow=mkoba_cashflow(d)
         cash=cashflow["closing"]
         members=Member.query.filter_by(active=True).count() if not mid else 1
-        dispatch_contribution_reminders(date.today())
         overdue_rows=overdue_obligations(d, mid)
         overdue_summary=overdue_member_summary(overdue_rows)
         individual_weeks=[]
@@ -950,10 +894,6 @@ def create_app():
                         requested_amount=amount,purpose=purpose,repayment_months=months,preferred_network=network,
                         mobile_number=phone,preferred_first_due=due,submitted_by=u.id)
                     db.session.add(appn); db.session.flush()
-                    leaders=User.query.filter(User.active.is_(True),User.role.in_(["Administrator","Chairman","Secretary","Treasurer"])).all()
-                    for leader in leaders:
-                        db.session.add(InAppNotification(recipient_user_id=leader.id,title="New loan application",
-                            body=f"{appn.member.full_name} submitted application {appn.application_no} for TZS {fmt(amount)}.",target_url=url_for("loan_applications")))
                     db.session.commit()
                     flash("Loan application submitted successfully. A group leader will review it.","success")
                 except Exception as e:
@@ -977,8 +917,6 @@ def create_app():
             if decision=="reject":
                 if not notes: raise ValueError("Provide a reason when rejecting an application.")
                 a.status="Rejected"; a.leader_notes=notes; a.reviewed_by=current_user().id; a.reviewed_at=datetime.utcnow()
-                for member_user in User.query.filter_by(member_id=a.member_id,active=True).all():
-                    db.session.add(InAppNotification(recipient_user_id=member_user.id,title="Loan application decision",body=f"Your application {a.application_no} was rejected. Reason: {notes}",target_url=url_for("loan_applications")))
                 db.session.commit(); flash("Loan application rejected. The member can see the decision and reason.","success")
             elif decision=="approve":
                 amount=money(request.form.get("approved_amount") or a.requested_amount)
@@ -997,8 +935,6 @@ def create_app():
                     description=f"Loan disbursement from approved application {a.application_no}; mobile network {a.preferred_network}",created_by=current_user().id))
                 a.status="Approved"; a.approved_amount=amount; a.approved_rate=rate; a.leader_notes=notes
                 a.reviewed_by=current_user().id; a.reviewed_at=datetime.utcnow()
-                for member_user in User.query.filter_by(member_id=a.member_id,active=True).all():
-                    db.session.add(InAppNotification(recipient_user_id=member_user.id,title="Loan application approved",body=f"Your application {a.application_no} was approved. Loan reference: {loan.loan_no}.",target_url=url_for("loans")))
                 db.session.commit(); flash(f"Application approved and loan {loan.loan_no} created in Loan Tracking.","success")
             else: raise ValueError("Select Approve or Reject.")
         except Exception as e:
@@ -1690,7 +1626,6 @@ def create_app():
             LoanImportReview.query.filter_by(reviewed_by=target.id).update({LoanImportReview.reviewed_by:None},synchronize_session=False)
             LoanApplication.query.filter_by(submitted_by=target.id).update({LoanApplication.submitted_by:None},synchronize_session=False)
             LoanApplication.query.filter_by(reviewed_by=target.id).update({LoanApplication.reviewed_by:None},synchronize_session=False)
-            InAppNotification.query.filter_by(recipient_user_id=target.id).delete(synchronize_session=False)
             PortalMessage.query.filter_by(sender_user_id=target.id).delete(synchronize_session=False)
             db.session.delete(target); db.session.commit()
             flash("User account permanently deleted. Financial records were retained; creator/reviewer links for this account were cleared.","success")
@@ -1746,13 +1681,6 @@ def create_app():
                 total_paid=sum((x["paid"] for x in week_rows),Decimal("0")); outstanding=sum((x["outstanding"] for x in week_rows),Decimal("0"))
                 data.append({"member":m,"category":cat,"weeks":week_rows,"required":minimums[cat],"paid":total_paid,"outstanding":outstanding})
                 month_end=date(month_start.year,month_start.month,monthrange(month_start.year,month_start.month)[1])
-                if contribution_enforced and date.today()>month_end and outstanding>0:
-                    body=f"{m.full_name} has unpaid {cat} contribution of TZS {fmt(outstanding)} for {period}."
-                    recipients=User.query.filter(User.active.is_(True),User.role.in_(["Administrator","Chairman","Secretary","Treasurer"])).all()
-                    recipients += User.query.filter_by(member_id=m.id,active=True).all()
-                    for recipient in recipients:
-                        exists=InAppNotification.query.filter_by(recipient_user_id=recipient.id,title="Month-end contribution shortfall",body=body).first()
-                        if not exists: db.session.add(InAppNotification(recipient_user_id=recipient.id,title="Month-end contribution shortfall",body=body,target_url=url_for("contribution_weekly_status",period=period)))
         if db.session.new: db.session.commit()
         return render_template("weekly_status.html",period=period,data=data,month_closed=month_closed,contribution_active=contribution_active,november_transition=november_transition,contribution_enforced=contribution_enforced)
 
@@ -1769,7 +1697,6 @@ def create_app():
             as_at=date.fromisoformat(request.args.get("as_at", "")) if request.args.get("as_at") else date.today()
         except ValueError:
             abort(400)
-        dispatch_contribution_reminders(date.today())
         rows=overdue_obligations(as_at,mid)
         kind=request.args.get("kind", "ALL").upper()
         period=request.args.get("period", "").strip()
@@ -1845,19 +1772,6 @@ def create_app():
         pdf.save(); buff.seek(0)
         return send_file(buff,mimetype="application/pdf",as_attachment=True,download_name=f"Visionaries_Overdues_{kind}_{as_at.isoformat()}.pdf")
 
-    @app.route("/notifications")
-    @login_required
-    def notifications():
-        rows=InAppNotification.query.filter_by(recipient_user_id=current_user().id).order_by(InAppNotification.created_at.desc()).limit(200).all()
-        return render_template("notifications.html",rows=rows)
-
-    @app.route("/notifications/<int:nid>/read",methods=["POST"])
-    @login_required
-    def notification_read(nid):
-        n=InAppNotification.query.filter_by(id=nid,recipient_user_id=current_user().id).first_or_404()
-        n.read_at=datetime.utcnow(); db.session.commit()
-        return redirect(n.target_url or url_for("notifications"))
-
     @app.route("/messages",methods=["GET","POST"])
     @login_required
     def messages():
@@ -1870,10 +1784,7 @@ def create_app():
                 targets=Member.query.filter_by(active=True).all() if recipient=="all" else [db.get_or_404(Member,int(recipient))]
                 msg=PortalMessage(sender_user_id=u.id,recipient_member_id=None if recipient=="all" else targets[0].id,subject=subject,body=body)
                 db.session.add(msg); db.session.flush()
-                for m in targets:
-                    for member_user in User.query.filter_by(member_id=m.id,active=True).all():
-                        db.session.add(InAppNotification(recipient_user_id=member_user.id,title="New message from group leaders",body=subject,target_url=url_for("messages")))
-                db.session.commit(); flash("Message sent and member notifications created.","success")
+                db.session.commit(); flash("Message sent successfully.","success")
             return redirect(url_for("messages"))
         if u.role=="Member":
             rows=PortalMessage.query.filter((PortalMessage.recipient_member_id==None)|(PortalMessage.recipient_member_id==u.member_id)).order_by(PortalMessage.created_at.desc()).all()
@@ -1997,12 +1908,6 @@ def create_app():
                 db.session.rollback(); flash(f"Reset failed; database transaction was rolled back. No partial reset was committed. Details: {e}","danger")
         return render_template("reset_data.html")
 
-    @app.cli.command("send-contribution-reminders")
-    def send_contribution_reminders_command():
-        """Daily scheduled task: create advance and overdue contribution notifications."""
-        count = dispatch_contribution_reminders(date.today())
-        print(f"Created {count} contribution reminder notifications.")
-
     @app.cli.command("init-db")
     def init_db():
         # Create newly introduced tables, then apply safe additive upgrades to
@@ -2015,57 +1920,6 @@ def create_app():
                 minimum_share=money(share_setting.value if share_setting else "50000"),
                 minimum_social=money(social_setting.value if social_setting else "50000")))
             db.session.commit()
-        inspector = inspect(db.engine)
-        if "in_app_notification" in inspector.get_table_names():
-            notification_info = inspector.get_columns("in_app_notification")
-            notification_columns = {c["name"] for c in notification_info}
-            # Older deployments may have a legacy NOT NULL case_id column
-            # (originally required for case-linked alerts). Contribution and
-            # other general portal reminders are not linked to a case, so make
-            # this existing column nullable without dropping its FK or data.
-            if "case_id" in notification_columns:
-                case_id_column = next(c for c in notification_info if c["name"] == "case_id")
-                if not case_id_column.get("nullable", True):
-                    with db.engine.begin() as conn:
-                        conn.execute(text(
-                            "ALTER TABLE in_app_notification ALTER COLUMN case_id DROP NOT NULL"
-                        ))
-            # Older deployments may have an incomplete notification table. Add
-            # every model column that is absent; never drop or recreate the table.
-            # New columns stay nullable where legacy rows cannot be backfilled.
-            notification_additions = {
-                "recipient_user_id": "INTEGER",
-                "title": "VARCHAR(180)",
-                "body": "VARCHAR(1000)",
-                "target_url": "VARCHAR(500) DEFAULT '/'",
-                "created_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
-                "read_at": "TIMESTAMP",
-            }
-            with db.engine.begin() as conn:
-                for column_name, column_ddl in notification_additions.items():
-                    if column_name not in notification_columns:
-                        conn.execute(text(
-                            f"ALTER TABLE in_app_notification ADD COLUMN {column_name} {column_ddl}"
-                        ))
-                # Copy compatible values from legacy column names when present.
-                refreshed_columns = notification_columns | set(notification_additions)
-                if "recipient_user_id" in refreshed_columns:
-                    legacy_recipient = next((name for name in ("user_id", "recipient_id") if name in notification_columns), None)
-                    if legacy_recipient:
-                        conn.execute(text(f"UPDATE in_app_notification SET recipient_user_id = {legacy_recipient} WHERE recipient_user_id IS NULL"))
-                if "body" in refreshed_columns:
-                    if "message" in notification_columns:
-                        conn.execute(text("UPDATE in_app_notification SET body = message WHERE body IS NULL AND message IS NOT NULL"))
-                    elif "content" in notification_columns:
-                        conn.execute(text("UPDATE in_app_notification SET body = content WHERE body IS NULL AND content IS NOT NULL"))
-                    conn.execute(text("UPDATE in_app_notification SET body = '' WHERE body IS NULL"))
-                if "title" in refreshed_columns:
-                    conn.execute(text("UPDATE in_app_notification SET title = 'Notification' WHERE title IS NULL"))
-                if "target_url" in refreshed_columns:
-                    conn.execute(text("UPDATE in_app_notification SET target_url = '/' WHERE target_url IS NULL"))
-                if "created_at" in refreshed_columns:
-                    conn.execute(text("UPDATE in_app_notification SET created_at = CURRENT_TIMESTAMP WHERE created_at IS NULL"))
-                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_in_app_notification_recipient_user_id ON in_app_notification (recipient_user_id)"))
         admin_username=os.getenv("BOOTSTRAP_ADMIN_USERNAME","admin").strip() or "admin"
         if not User.query.filter_by(username=admin_username).first():
             u=User(username=admin_username,full_name="System Administrator",role="Administrator")

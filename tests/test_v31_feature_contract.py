@@ -15,15 +15,18 @@ def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_
     assert 'max(Decimal("0"),due-paid)' in APP
     assert 'ContributionWeekAllocation.query.filter_by' in APP
 
-def test_in_app_notifications_and_portal_messages_are_present():
-    assert 'class InAppNotification(db.Model)' in APP
+def test_notification_tool_is_removed_and_portal_messages_remain():
+    assert 'class InAppNotification(db.Model)' not in APP
+    assert 'def notifications()' not in APP
+    assert 'dispatch_contribution_reminders' not in APP
+    assert 'send-contribution-reminders' not in APP
     assert 'class PortalMessage(db.Model)' in APP
-    assert 'def notifications()' in APP and 'def messages()' in APP
-    assert 'New loan application' in APP
-    assert "notifications" in BASE and "messages" in BASE
+    assert 'def messages()' in APP
+    assert 'notifications' not in BASE
+    assert 'messages' in BASE
 
 def test_member_loan_repayment_remains_leader_only():
-    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")' in APP.split('def repay(loan_id):',1)[0][-250:]
+    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer")' in APP.split('def repay(loan_id):',1)[0][-250:]
 
 def test_member_financial_export_is_scoped_and_contains_opening_and_loan_details():
     export=APP.split('def export_report():',1)[1].split('@app.route("/contributions/reports")',1)[0]

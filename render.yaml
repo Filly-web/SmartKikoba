@@ -16,17 +16,3 @@ services:
       - key: BOOTSTRAP_ADMIN_PASSWORD
         sync: false
 
-  - type: cron
-    name: visionaries-kikoba-daily-contribution-reminders
-    runtime: python
-    plan: starter
-    schedule: "0 3 * * *"
-    buildCommand: pip install -r requirements.txt
-    startCommand: flask --app wsgi.py send-contribution-reminders
-    envVars:
-      - key: DATABASE_URL
-        sync: false
-      - key: SECRET_KEY
-        sync: false
-      - key: FLASK_APP
-        value: wsgi.py

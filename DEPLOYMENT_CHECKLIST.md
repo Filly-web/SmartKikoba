@@ -74,3 +74,7 @@ The startup `init-db` command now additively checks all columns required by the 
 - All deletions run in the existing database transaction. Any failure rolls back the complete reset.
 - No tables are dropped, recreated, or have foreign-key checks disabled.
 - Back up the Render PostgreSQL database before using the reset function. The reset is destructive to operational/member/financial records by design.
+
+
+## Notification tool removed
+The Notifications menu/page, notification creation, reminder dispatcher, notification CLI command and daily reminder Cron service have been removed. Overdue calculations and overdue reports remain available without notifications. Existing notification database tables and historical rows are left untouched; this release does not run notification schema changes or delete notification data. Portal Messages remain available separately.
