@@ -219,3 +219,10 @@ The startup `init-db` command now safely makes the legacy `in_app_notification.c
 
 ## Notification tool removal
 The in-portal Notifications menu/page, notification creation hooks, reminder dispatcher, notification CLI command, and Render reminder Cron service have been removed. Overdue calculations and overdue reports remain available and operate without creating notifications. The existing `in_app_notification` database table and its records are left untouched; no notification schema migration, deletion, or database reset is performed. Portal Messages remain available as a separate communication feature.
+
+
+## V3.2.12 – Retroactive contribution minimum effective dates
+- Administrators can now select a past, current, or future month in Group Settings.
+- Monthly SHARE and SOCIAL minimums apply from the selected effective month until superseded by another effective-dated setting.
+- Overdue calculations and monthly contribution views use the rate effective for each month, so prior months can be corrected without rewriting later rate history.
+- No notification functionality or notification database schema is changed by this update.

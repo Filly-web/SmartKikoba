@@ -1803,9 +1803,10 @@ def create_app():
             try:
                 effective_month=request.form.get("minimum_effective_month") or add_months(date.today(),1).strftime("%Y-%m")
                 effective_from=date.fromisoformat(effective_month+"-01")
-                next_month=add_months(date.today().replace(day=1),1)
-                if effective_from < next_month:
-                    raise ValueError("New minimum contribution rates must take effect from next month or a later month so historical obligations are not changed.")
+                # Administrators may intentionally revise rates for a past,
+                # current, or future month. The effective-dated history keeps
+                # each later rate change intact; overdue and monthly reports
+                # recalculate against the rate effective for the selected month.
             except ValueError as e:
                 flash(str(e),"danger"); return redirect(url_for("settings"))
             for key in ["minimum_contribution","minimum_share","minimum_social","share_pct","social_pct","penalty_method","penalty_rate","penalty_fixed","grace_days","deadline_day"]:
@@ -1819,7 +1820,7 @@ def create_app():
             history.minimum_share=money(request.form.get("minimum_share",0))
             history.minimum_social=money(request.form.get("minimum_social",0))
             history.created_by=current_user().id
-            db.session.commit(); flash(f"Configuration saved. New monthly contribution minimums take effect from {effective_month}.","success"); return redirect(url_for("settings"))
+            db.session.commit(); flash(f"Monthly SHARE and SOCIAL minimums saved effective from {effective_month}. Historical months from that date will use the revised rates, until another effective date takes over.","success"); return redirect(url_for("settings"))
         vals={x.key:x.value for x in Setting.query.all()}
         vals.setdefault("minimum_contribution","100000"); vals.setdefault("minimum_share","50000"); vals.setdefault("minimum_social","50000"); vals.setdefault("share_pct","50"); vals.setdefault("social_pct","50")
         vals.setdefault("penalty_method","percentage"); vals.setdefault("penalty_rate","30"); vals.setdefault("penalty_fixed","0")
