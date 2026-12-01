@@ -1845,15 +1845,18 @@ def create_app():
     @app.route("/admin/clear-monthly-entries", methods=["GET", "POST"])
     @roles_required("Administrator")
     def clear_monthly_entries():
-        """Delete posted financial entries dated in one selected month only.
+        """Clear selected-month SHARE/SOCIAL contribution entries, opening balances, or both.
 
-        Member profiles, users, settings, opening balances, contribution-rate
-        history, loan applications and loans issued before the selected month
-        are preserved. Loans issued during the selected month are removed only
-        when they have no linked transactions after that month.
+        Member profiles and login accounts are never deleted or modified. Loan
+        records, loan repayments, cash movements, settings and other operational
+        records are deliberately outside the scope of this tool.
         """
         if request.method == "POST":
             period = (request.form.get("period") or "").strip()
+            scope = (request.form.get("clear_scope") or "contributions").strip()
+            if scope not in {"contributions", "opening_balances", "both"}:
+                flash("Select a valid clear-data option.", "danger")
+                return redirect(url_for("clear_monthly_entries", period=period))
             if not re.fullmatch(r"\d{4}-\d{2}", period):
                 flash("Select a valid month.", "danger")
                 return redirect(url_for("clear_monthly_entries"))
@@ -1864,130 +1867,138 @@ def create_app():
             except ValueError:
                 flash("Select a valid month.", "danger")
                 return redirect(url_for("clear_monthly_entries"))
-            expected = f"CLEAR POSTED ENTRIES FOR {period}"
+
+            scope_labels = {
+                "contributions": "CONTRIBUTION ENTRIES",
+                "opening_balances": "OPENING BALANCES",
+                "both": "CONTRIBUTION ENTRIES AND OPENING BALANCES",
+            }
+            expected = f"CLEAR {scope_labels[scope]} FOR {period}"
             if request.form.get("confirmation", "").strip() != expected:
                 flash(f"Confirmation did not match. Type exactly: {expected}", "danger")
                 return redirect(url_for("clear_monthly_entries", period=period))
-            try:
-                # Only entries with Posted status and a transaction/movement date
-                # inside the selected calendar month are in scope.
-                month_transactions = Transaction.query.filter(
-                    Transaction.transaction_date >= start,
-                    Transaction.transaction_date <= end,
-                    Transaction.status == "Posted"
-                ).order_by(Transaction.transaction_date, Transaction.id).all()
-                month_movements = CashMovement.query.filter(
-                    CashMovement.movement_date >= start,
-                    CashMovement.movement_date <= end,
-                    CashMovement.status == "Posted"
-                ).all()
 
-                # Any loan disbursed in the month is eligible for removal only
-                # if it has no linked financial transaction after month-end.
-                loans_in_month = Loan.query.filter(
-                    Loan.disbursement_date >= start,
-                    Loan.disbursement_date <= end
-                ).all()
-                loan_ids_to_delete = {loan.id for loan in loans_in_month}
-                later_linked = []
-                for loan in loans_in_month:
-                    later = Transaction.query.filter(
-                        Transaction.loan_id == loan.id,
-                        Transaction.transaction_date > end
-                    ).first()
-                    if later:
-                        later_linked.append(loan.loan_no)
-                if later_linked:
-                    raise ValueError(
-                        "Cannot clear this month safely because loan(s) issued in it have later linked entries: "
-                        + ", ".join(later_linked)
-                        + ". Clear the later period(s) first or retain these loan records."
+            try:
+                contribution_rows = []
+                opening_batches = []
+                if scope in {"contributions", "both"}:
+                    # Select all original SHARE/SOCIAL entries dated in the chosen
+                    # month, whether still Posted or already Reversed. Then include
+                    # their paired reversal rows even when the reversal was dated
+                    # in a later month, so clearing the original never leaves an
+                    # orphan reversal entry behind.
+                    original_contributions = Transaction.query.filter(
+                        Transaction.transaction_date >= start,
+                        Transaction.transaction_date <= end,
+                        Transaction.status.in_(["Posted", "Reversed"]),
+                        Transaction.category.in_(["SHARE", "SOCIAL"]),
+                        Transaction.txn_type != "Reversal",
+                    ).order_by(Transaction.transaction_date, Transaction.id).all()
+                    contribution_rows = list(original_contributions)
+                    if original_contributions:
+                        original_refs = [row.reference for row in original_contributions]
+                        reversal_ids = [row.reversed_by for row in original_contributions if row.reversed_by]
+                        reversal_query = Transaction.query.filter(
+                            Transaction.txn_type == "Reversal",
+                            Transaction.category.in_(["SHARE", "SOCIAL"]),
+                        )
+                        reversal_conditions = []
+                        if original_refs:
+                            reversal_conditions.append(Transaction.description.in_(
+                                ["Reversal of " + ref for ref in original_refs]
+                            ))
+                        if reversal_ids:
+                            reversal_conditions.append(Transaction.id.in_(reversal_ids))
+                        if reversal_conditions:
+                            from sqlalchemy import or_
+                            paired_reversals = reversal_query.filter(or_(*reversal_conditions)).all()
+                            seen_ids = {row.id for row in contribution_rows}
+                            contribution_rows.extend(row for row in paired_reversals if row.id not in seen_ids)
+                if scope in {"opening_balances", "both"}:
+                    opening_batches = OpeningBatch.query.filter(
+                        OpeningBatch.opening_date >= start,
+                        OpeningBatch.opening_date <= end,
+                    ).order_by(OpeningBatch.id).all()
+
+                # Remove allocation details before contribution transactions.
+                contribution_ids = [row.id for row in contribution_rows]
+                if contribution_ids:
+                    ContributionWeekAllocation.query.filter(
+                        ContributionWeekAllocation.transaction_id.in_(contribution_ids)
+                    ).delete(synchronize_session=False)
+                    Transaction.query.filter(Transaction.id.in_(contribution_ids)).delete(
+                        synchronize_session=False
                     )
 
-                # For repayments on loans issued before this month, undo their
-                # installment allocations before deleting the repayment rows.
-                repayment_rows = [t for t in month_transactions
-                                  if t.loan_id and t.loan_id not in loan_ids_to_delete
-                                  and t.category in ("LOAN_INTEREST", "LOAN_PRINCIPAL")]
-                adjustments = []
-                for tx in repayment_rows:
-                    match = re.search(r"instal(?:l)?ment\s+(\d+)", tx.description or "", re.IGNORECASE)
-                    if not match:
-                        raise ValueError(
-                            f"Cannot safely remove repayment {tx.reference}: its description does not identify the instalment. "
-                            "No entries have been deleted."
-                        )
-                    adjustments.append((tx, int(match.group(1))))
-
-                # Remove week allocations first to remain compatible with older
-                # PostgreSQL/SQLite schemas without relying on cascade settings.
-                transaction_ids = {t.id for t in month_transactions}
-                for loan_id in loan_ids_to_delete:
-                    transaction_ids.update(t.id for t in Transaction.query.filter_by(loan_id=loan_id).all())
-                if transaction_ids:
-                    ContributionWeekAllocation.query.filter(
-                        ContributionWeekAllocation.transaction_id.in_(transaction_ids)
-                    ).delete(synchronize_session=False)
-
-                for tx, installment_no in adjustments:
-                    loan = db.session.get(Loan, tx.loan_id)
-                    inst = LoanInstallment.query.filter_by(
-                        loan_id=loan.id, installment_no=installment_no
-                    ).first() if loan else None
-                    if not inst:
-                        raise ValueError(
-                            f"Cannot safely remove repayment {tx.reference}: instalment {installment_no} was not found. "
-                            "No entries have been committed."
-                        )
-                    if tx.category == "LOAN_INTEREST":
-                        if money(inst.interest_paid) < money(tx.amount):
-                            raise ValueError(f"Cannot safely remove repayment {tx.reference}: instalment interest paid is lower than the entry being removed. No entries have been committed.")
-                        inst.interest_paid = money(inst.interest_paid) - money(tx.amount)
-                    else:
-                        if money(inst.principal_paid) < money(tx.amount):
-                            raise ValueError(f"Cannot safely remove repayment {tx.reference}: instalment principal paid is lower than the entry being removed. No entries have been committed.")
-                        inst.principal_paid = money(inst.principal_paid) - money(tx.amount)
-
-                # Remove all transactions belonging to loans being removed,
-                # plus all other posted transactions dated within the month.
-                if transaction_ids:
-                    Transaction.query.filter(Transaction.id.in_(transaction_ids)).delete(synchronize_session=False)
-                for loan in loans_in_month:
-                    LoanInstallment.query.filter_by(loan_id=loan.id).delete(synchronize_session=False)
-                    db.session.delete(loan)
-
-                for tx in repayment_rows:
-                    if tx.loan_id not in loan_ids_to_delete:
-                        loan = db.session.get(Loan, tx.loan_id)
-                        if loan:
-                            p_out, i_out = loan_outstanding(loan)
-                            loan.status = "Closed" if p_out + i_out == 0 else "Active"
-                for movement in month_movements:
-                    db.session.delete(movement)
+                # OpeningBatch.items has delete-orphan cascade; deleting the batch
+                # removes its opening balance rows, but not Member or User rows.
+                for batch in opening_batches:
+                    db.session.delete(batch)
 
                 db.session.commit()
+                parts = []
+                if scope in {"contributions", "both"}:
+                    parts.append(f"{len(contribution_rows)} SHARE/SOCIAL contribution entries")
+                if scope in {"opening_balances", "both"}:
+                    parts.append(f"{len(opening_batches)} opening balance batch(es)")
                 flash(
-                    f"Cleared {len(month_transactions)} posted transaction entries, "
-                    f"{len(month_movements)} cash movements and {len(loans_in_month)} loans issued during {period}. "
-                    "Members, users, opening balances, settings and older loan records were retained.",
-                    "success"
+                    f"Cleared {' and '.join(parts)} for {period}. Existing member profiles, member login accounts and all loan records were retained.",
+                    "success",
                 )
-                return redirect(url_for("clear_monthly_entries", period=period))
+                return redirect(url_for("clear_monthly_entries", period=period, scope=scope))
             except Exception as e:
                 db.session.rollback()
                 flash(f"Monthly clear was cancelled and rolled back. No partial changes were committed. Details: {e}", "danger")
-                return redirect(url_for("clear_monthly_entries", period=period))
+                return redirect(url_for("clear_monthly_entries", period=period, scope=scope))
 
         period = request.args.get("period", date.today().strftime("%Y-%m"))
+        scope = request.args.get("scope", "contributions")
         try:
-            y, m = map(int, period.split("-")); start=date(y,m,1); end=date(y,m,monthrange(y,m)[1])
-            tx_count=Transaction.query.filter(Transaction.transaction_date>=start, Transaction.transaction_date<=end, Transaction.status=="Posted").count()
-            movement_count=CashMovement.query.filter(CashMovement.movement_date>=start, CashMovement.movement_date<=end, CashMovement.status=="Posted").count()
-            loan_count=Loan.query.filter(Loan.disbursement_date>=start, Loan.disbursement_date<=end).count()
+            y, m = map(int, period.split("-"))
+            start = date(y, m, 1)
+            end = date(y, m, monthrange(y, m)[1])
+            original_contributions = Transaction.query.filter(
+                Transaction.transaction_date >= start,
+                Transaction.transaction_date <= end,
+                Transaction.status.in_(["Posted", "Reversed"]),
+                Transaction.category.in_(["SHARE", "SOCIAL"]),
+                Transaction.txn_type != "Reversal",
+            ).all()
+            contribution_count = len(original_contributions)
+            if original_contributions:
+                original_refs = [row.reference for row in original_contributions]
+                reversal_ids = [row.reversed_by for row in original_contributions if row.reversed_by]
+                reversal_query = Transaction.query.filter(
+                    Transaction.txn_type == "Reversal",
+                    Transaction.category.in_(["SHARE", "SOCIAL"]),
+                )
+                reversal_conditions = []
+                if original_refs:
+                    reversal_conditions.append(Transaction.description.in_(
+                        ["Reversal of " + ref for ref in original_refs]
+                    ))
+                if reversal_ids:
+                    reversal_conditions.append(Transaction.id.in_(reversal_ids))
+                if reversal_conditions:
+                    from sqlalchemy import or_
+                    contribution_count += reversal_query.filter(or_(*reversal_conditions)).count()
+            opening_batch_count = OpeningBatch.query.filter(
+                OpeningBatch.opening_date >= start,
+                OpeningBatch.opening_date <= end,
+            ).count()
+            opening_row_count = db.session.query(func.count(OpeningBalance.id)).join(
+                OpeningBatch, OpeningBalance.batch_id == OpeningBatch.id
+            ).filter(OpeningBatch.opening_date >= start, OpeningBatch.opening_date <= end).scalar() or 0
         except Exception:
-            period=date.today().strftime("%Y-%m"); tx_count=movement_count=loan_count=0
-        return render_template("clear_monthly_entries.html", period=period,
-                               tx_count=tx_count, movement_count=movement_count, loan_count=loan_count)
+            period = date.today().strftime("%Y-%m")
+            scope = "contributions"
+            contribution_count = opening_batch_count = opening_row_count = 0
+        return render_template(
+            "clear_monthly_entries.html", period=period, scope=scope,
+            contribution_count=contribution_count,
+            opening_batch_count=opening_batch_count,
+            opening_row_count=opening_row_count,
+        )
 
     @app.route("/admin/reset-operational-data",methods=["GET","POST"])
     @roles_required("Administrator")

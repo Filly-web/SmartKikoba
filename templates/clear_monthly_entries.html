@@ -1,28 +1,39 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-heading"><div><div class="eyebrow">ADMINISTRATION</div><h2 class="page-title">Clear posted entries by month</h2><p class="text-muted mb-0">Remove posted financial entries for one selected calendar month without resetting the group.</p></div></div>
-<div class="alert alert-warning"><strong>Administrator-only destructive action.</strong> This permanently deletes posted transactions dated in the selected month and posted cash movements dated in that month. Loans disbursed in that month are also removed, but only when they have no linked transactions after month-end.</div>
-<div class="panel" style="max-width:850px">
+<div class="page-heading"><div><div class="eyebrow">ADMINISTRATION</div><h2 class="page-title">Clear monthly entries</h2><p class="text-muted mb-0">Choose whether to clear posted SHARE/SOCIAL contributions, opening balances, or both for a selected month.</p></div></div>
+<div class="alert alert-warning"><strong>Administrator-only action.</strong> This tool does not delete members, change member profiles or deactivate member login accounts. Loan records, loan repayments, cash movements, group settings and contribution minimum history are not affected.</div>
+<div class="panel" style="max-width:900px">
   <form method="get" class="row g-3 align-items-end mb-4">
     <div class="col-md-5"><label class="form-label">Select month</label><input type="month" class="form-control" name="period" value="{{period}}" required></div>
     <div class="col-md-3"><button class="btn btn-outline-primary" type="submit">Review month</button></div>
   </form>
-  <h5>Entries found for {{period}}</h5>
+  <h5>Records found for {{period}}</h5>
   <div class="row g-3 mb-4">
-    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Posted transactions</div><div class="fs-4 fw-semibold">{{tx_count}}</div></div></div>
-    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Posted cash movements</div><div class="fs-4 fw-semibold">{{movement_count}}</div></div></div>
-    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Loans disbursed</div><div class="fs-4 fw-semibold">{{loan_count}}</div></div></div>
+    <div class="col-md-4"><div class="border rounded p-3 h-100"><div class="text-muted small">SHARE/SOCIAL contribution entries (including reversed entries)</div><div class="fs-4 fw-semibold">{{contribution_count}}</div></div></div>
+    <div class="col-md-4"><div class="border rounded p-3 h-100"><div class="text-muted small">Opening balance batches</div><div class="fs-4 fw-semibold">{{opening_batch_count}}</div><div class="small text-muted">{{opening_row_count}} member balance rows</div></div></div>
+    <div class="col-md-4"><div class="border rounded p-3 h-100"><div class="text-muted small">Member accounts</div><div class="fs-4 fw-semibold">Retained</div><div class="small text-muted">No member profile or login is deleted</div></div></div>
   </div>
-  <h5>Records that will be retained</h5>
-  <ul><li>Member profiles and user accounts.</li><li>Opening balances and opening loan snapshots.</li><li>Group settings and contribution-rate history.</li><li>Loans issued before the selected month, with their remaining repayment history.</li><li>Loan applications, portal messages and reconciliation records.</li><li>Entries dated outside the selected month and non-Posted/reversed entries.</li></ul>
-  <div class="alert alert-info small">If a loan issued during the selected month has any linked transaction after that month, the operation will be cancelled to protect subsequent repayment history. The system also checks repayment-to-instalment references before deleting. All changes run in one database transaction and roll back together if a safety check fails.</div>
-  <hr>
-  <form method="post" onsubmit="return confirm('This permanently deletes posted financial entries for {{period}}. Continue only if you have verified the month and taken a database backup.');">
+  <form method="post" onsubmit="return confirm('This action permanently removes the selected records for {{period}}. Confirm only after checking the selected option and taking a database backup.');">
     <input type="hidden" name="period" value="{{period}}">
-    <label class="form-label">To confirm, type <strong>CLEAR POSTED ENTRIES FOR {{period}}</strong></label>
+    <label class="form-label fw-semibold">What would you like to clear?</label>
+    <div class="form-check border rounded p-3 ps-5 mb-2">
+      <input class="form-check-input" type="radio" name="clear_scope" id="clearContributions" value="contributions" {% if scope == 'contributions' %}checked{% endif %}>
+      <label class="form-check-label" for="clearContributions"><strong>Contribution entries only</strong><br><span class="text-muted small">Remove SHARE and SOCIAL entries dated in {{period}}, including reversed originals and their linked reversal transactions. Keep opening balances and all member accounts.</span></label>
+    </div>
+    <div class="form-check border rounded p-3 ps-5 mb-2">
+      <input class="form-check-input" type="radio" name="clear_scope" id="clearOpening" value="opening_balances" {% if scope == 'opening_balances' %}checked{% endif %}>
+      <label class="form-check-label" for="clearOpening"><strong>Opening balances only</strong><br><span class="text-muted small">Remove opening balance batches dated in {{period}}. Keep contribution transactions and all member accounts.</span></label>
+    </div>
+    <div class="form-check border rounded p-3 ps-5 mb-3">
+      <input class="form-check-input" type="radio" name="clear_scope" id="clearBoth" value="both" {% if scope == 'both' %}checked{% endif %}>
+      <label class="form-check-label" for="clearBoth"><strong>Both contribution entries and opening balances</strong><br><span class="text-muted small">Remove both categories for {{period}}. Member profiles and login accounts remain intact.</span></label>
+    </div>
+    <div class="alert alert-info small">The contribution option includes posted and reversed SHARE/SOCIAL entries dated in the selected month, plus their linked reversal transactions (even if the reversal was entered in a later month). This prevents orphan reversal entries. Penalties, loan disbursements, loan repayments, cash movements and unrelated records are not touched. Opening balances are selected by the opening batch date. If no opening batch is dated in the selected month, no opening balance rows will be removed.</div>
+    <label class="form-label">Type the exact confirmation phrase shown for your selection</label>
+    <div class="small text-muted mb-2">Contribution entries: <strong>CLEAR CONTRIBUTION ENTRIES FOR {{period}}</strong><br>Opening balances: <strong>CLEAR OPENING BALANCES FOR {{period}}</strong><br>Both: <strong>CLEAR CONTRIBUTION ENTRIES AND OPENING BALANCES FOR {{period}}</strong></div>
     <input class="form-control mb-3" name="confirmation" autocomplete="off" required>
     <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="backup" required><label class="form-check-label" for="backup">I have checked the selected month and taken a database backup.</label></div>
-    <button class="btn btn-danger" type="submit" {% if not (tx_count or movement_count or loan_count) %}disabled{% endif %}>Clear posted entries for {{period}}</button>
+    <button class="btn btn-danger" type="submit" {% if not (contribution_count or opening_batch_count) %}disabled{% endif %}>Clear selected records for {{period}}</button>
     <a class="btn btn-outline-secondary" href="{{url_for('home')}}">Cancel</a>
   </form>
 </div>
