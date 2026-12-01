@@ -1,1 +1,29 @@
-{% extends "base.html" %}{% block content %}<div class="page-heading"><div><div class="eyebrow">SYSTEM CONFIGURATION</div><h2 class="page-title">Contribution & Penalty Settings</h2></div></div><div class="panel narrow"><form method="post"><label>Minimum monthly SHARE contribution (TZS)</label><input class="form-control mb-3" type="number" min="0" step="0.01" name="minimum_share" value="{{vals.minimum_share}}"><label>Minimum monthly SOCIAL contribution (TZS)</label><input class="form-control mb-3" type="number" min="0" step="0.01" name="minimum_social" value="{{vals.minimum_social}}"><label>New minimums effective from month</label><input class="form-control mb-3" type="month" name="minimum_effective_month" min="{{vals.minimum_effective_month}}" value="{{vals.minimum_effective_month}}"><div class="form-text mb-3">Changes take effect from the selected future month. Previously calculated contribution obligations remain on their historical rates.</div><label>Legacy combined minimum (TZS)</label><input class="form-control mb-3" name="minimum_contribution" value="{{vals.minimum_contribution}}"><label>SHARE allocation (%)</label><input class="form-control mb-3" name="share_pct" value="{{vals.share_pct}}"><label>SOCIAL allocation (%)</label><input class="form-control mb-3" name="social_pct" value="{{vals.social_pct}}"><label>Penalty method</label><select class="form-select mb-3" name="penalty_method"><option value="fixed" {% if vals.penalty_method=='fixed' %}selected{% endif %}>Fixed amount</option><option value="percentage" {% if vals.penalty_method=='percentage' %}selected{% endif %}>Percentage</option><option value="combined" {% if vals.penalty_method=='combined' %}selected{% endif %}>Combined</option></select><label>Penalty rate (%)</label><input class="form-control mb-3" name="penalty_rate" value="{{vals.penalty_rate}}"><label>Fixed penalty (TZS)</label><input class="form-control mb-3" name="penalty_fixed" value="{{vals.penalty_fixed}}"><label>Grace period (days)</label><input class="form-control mb-3" name="grace_days" value="{{vals.grace_days}}"><label>Monthly deadline day</label><input class="form-control mb-3" name="deadline_day" value="{{vals.deadline_day}}"><button class="btn btn-primary">Save configuration</button></form><div class="note mt-3">Defaults: 30% percentage penalty, zero-day grace. Fixed penalty remains configurable. Allocation percentages are editable and must total 100% for group policy. Monthly minimums are tracked across four contribution weeks (one quarter of the monthly minimum per week).</div></div>{% endblock %}
+{% extends "base.html" %}
+{% block content %}
+<div class="page-heading"><div><div class="eyebrow">ADMINISTRATION</div><h2 class="page-title">Clear posted entries by month</h2><p class="text-muted mb-0">Remove posted financial entries for one selected calendar month without resetting the group.</p></div></div>
+<div class="alert alert-warning"><strong>Administrator-only destructive action.</strong> This permanently deletes posted transactions dated in the selected month and posted cash movements dated in that month. Loans disbursed in that month are also removed, but only when they have no linked transactions after month-end.</div>
+<div class="panel" style="max-width:850px">
+  <form method="get" class="row g-3 align-items-end mb-4">
+    <div class="col-md-5"><label class="form-label">Select month</label><input type="month" class="form-control" name="period" value="{{period}}" required></div>
+    <div class="col-md-3"><button class="btn btn-outline-primary" type="submit">Review month</button></div>
+  </form>
+  <h5>Entries found for {{period}}</h5>
+  <div class="row g-3 mb-4">
+    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Posted transactions</div><div class="fs-4 fw-semibold">{{tx_count}}</div></div></div>
+    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Posted cash movements</div><div class="fs-4 fw-semibold">{{movement_count}}</div></div></div>
+    <div class="col-sm-4"><div class="border rounded p-3"><div class="text-muted small">Loans disbursed</div><div class="fs-4 fw-semibold">{{loan_count}}</div></div></div>
+  </div>
+  <h5>Records that will be retained</h5>
+  <ul><li>Member profiles and user accounts.</li><li>Opening balances and opening loan snapshots.</li><li>Group settings and contribution-rate history.</li><li>Loans issued before the selected month, with their remaining repayment history.</li><li>Loan applications, portal messages and reconciliation records.</li><li>Entries dated outside the selected month and non-Posted/reversed entries.</li></ul>
+  <div class="alert alert-info small">If a loan issued during the selected month has any linked transaction after that month, the operation will be cancelled to protect subsequent repayment history. The system also checks repayment-to-instalment references before deleting. All changes run in one database transaction and roll back together if a safety check fails.</div>
+  <hr>
+  <form method="post" onsubmit="return confirm('This permanently deletes posted financial entries for {{period}}. Continue only if you have verified the month and taken a database backup.');">
+    <input type="hidden" name="period" value="{{period}}">
+    <label class="form-label">To confirm, type <strong>CLEAR POSTED ENTRIES FOR {{period}}</strong></label>
+    <input class="form-control mb-3" name="confirmation" autocomplete="off" required>
+    <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="backup" required><label class="form-check-label" for="backup">I have checked the selected month and taken a database backup.</label></div>
+    <button class="btn btn-danger" type="submit" {% if not (tx_count or movement_count or loan_count) %}disabled{% endif %}>Clear posted entries for {{period}}</button>
+    <a class="btn btn-outline-secondary" href="{{url_for('home')}}">Cancel</a>
+  </form>
+</div>
+{% endblock %}

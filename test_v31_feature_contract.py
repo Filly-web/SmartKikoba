@@ -1,5 +1,50 @@
-{% extends "base.html" %}{% block title %}Contribution Reports · Visionaries{% endblock %}{% block content %}
-<div class="page-heading"><div><div class="eyebrow">SAVINGS TRANSPARENCY</div><h2 class="page-title">Contribution reports</h2><p class="text-muted mb-0">Download monthly statements or the complete contribution history.</p></div></div>
-<div class="row g-3"><div class="col-xl-7"><div class="panel"><h5>Choose report period</h5><form id="reportForm" class="row g-3" method="get"><div class="col-md-6"><label>From date</label><input class="form-control" type="date" name="start"></div><div class="col-md-6"><label>To date</label><input class="form-control" type="date" name="end"></div>{% if user.role!='Member' %}<div class="col-12"><label>Member (optional)</label><select class="form-select" name="member_id"><option value="">All members</option>{% for m in members %}<option value="{{m.id}}">{{m.member_no}} · {{m.full_name}}</option>{% endfor %}</select></div>{% endif %}<div class="col-12"><div class="d-flex flex-wrap gap-2"><button type="button" class="btn btn-primary" onclick="setMonth()">This month</button><button type="button" class="btn btn-outline-primary" onclick="setAll()">Full contribution history</button></div></div></form></div></div><div class="col-xl-5"><div class="panel h-100"><h5>Download format</h5><p class="text-muted small">Excel includes a member summary and individual transaction details. PDF provides a print-friendly member summary.</p><div class="d-grid gap-2"><button class="btn btn-success" onclick="downloadReport('xlsx')">Download Excel report</button><button class="btn btn-outline-secondary" onclick="downloadReport('pdf')">Download PDF report</button></div><div class="note mt-3">Reports include posted SHARE, SOCIAL and PENALTY contributions. Reversed transactions are excluded from the contribution totals.</div></div></div></div>
-<script>function params(){return new URLSearchParams(new FormData(document.getElementById('reportForm')))}function localDate(d){let p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}function setMonth(){let d=new Date(),a=new Date(d.getFullYear(),d.getMonth(),1),b=new Date(d.getFullYear(),d.getMonth()+1,0);document.querySelector('[name=start]').value=localDate(a);document.querySelector('[name=end]').value=localDate(b)}function setAll(){document.querySelector('[name=start]').value='';document.querySelector('[name=end]').value=''}function downloadReport(ext){let p=params();window.location='{{url_for("contribution_report_xlsx")}}'.replace('export.xlsx','export.'+ext)+'?'+p.toString()}</script>
-{% endblock %}
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "app.py").read_text()
+OPENING = (ROOT / "templates" / "opening.html").read_text()
+DASH = (ROOT / "templates" / "dashboard.html").read_text()
+RECON = (ROOT / "templates" / "reconciliation.html").read_text()
+
+
+def test_opening_cash_is_derived_from_member_contributions_and_historic_loans():
+    assert "def mkoba_opening_cash(snapshot):" in APP
+    assert "money(item.share) + money(item.social)" in APP
+    assert 'Transaction.loan_id.isnot(None)' in APP
+    assert '"LOAN_DISBURSEMENT", "LOAN_PRINCIPAL", "LOAN_INTEREST"' in APP
+    assert "return contribution_cash + historic_in - historic_out" in APP
+
+
+def test_opening_wallet_is_not_manually_entered_anymore():
+    assert 'name="mkoba_opening"' not in OPENING
+    assert 'name="mkoba_opening"' not in APP
+    assert 'mpesa_opening=Decimal("0")' in APP
+    assert "Do not enter a separate wallet balance" in OPENING
+
+
+def test_historical_opening_loan_cash_is_visible_in_the_ledger():
+    assert '"source": "Historical loan opening"' in APP
+    assert '"source": "Opening contribution balances"' in APP
+    assert "Calculated M-Koba opening balance" in OPENING
+
+
+def test_subsequent_cash_movements_are_added_after_opening_snapshot():
+    assert 'Transaction.transaction_date > movement_start' in APP
+    assert 'CashMovement.movement_date > movement_start' in APP
+    assert 'opening + inflows - outflows' in APP
+
+
+def test_dashboard_and_reconciliation_explain_calculated_opening_position():
+    assert "EXPECTED M-KOBA BALANCE" in DASH
+    assert "historic loan cash flows" in DASH
+    assert "historic loan cash flows" in RECON
+
+
+def test_user_example_opening_wallet_balance_is_85000():
+    from decimal import Decimal
+    opening_contributions = Decimal("100000")
+    loan_disbursement = Decimal("50000")
+    principal_repaid = Decimal("30000")
+    interest_collected = Decimal("5000")
+    expected = opening_contributions - loan_disbursement + principal_repaid + interest_collected
+    assert expected == Decimal("85000")

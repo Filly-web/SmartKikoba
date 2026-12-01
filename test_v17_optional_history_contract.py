@@ -1,3 +1,47 @@
-{% extends "base.html" %}{% block content %}<div class="page-heading"><div><div class="eyebrow">CASH CONTROL</div><h2 class="page-title">M-Koba Reconciliation</h2><p class="text-muted mb-0">M-Koba wallet cash-flow reconciliation; differences remain visible until reviewed.</p></div></div>
-<div class="row g-3"><div class="col-lg-4"><div class="panel"><h5>Prepare reconciliation</h5><div class="metric-label">Expected M-Koba balance today</div><div class="metric-value mb-3">{{fmt(expected)}}</div><div class="small text-muted mb-3">Calculated opening M-Koba balance (opening contributions + historic loan cash flows): {{fmt(cashflow.opening)}}<br>Cash received after 31 October: {{fmt(cashflow.inflows)}}<br>Cash paid after 31 October: {{fmt(cashflow.outflows)}}</div><form method="post"><label>Reconciliation date</label><input class="form-control mb-2" name="recon_date" type="date" value="{{today.isoformat()}}" min="2026-09-01" required><label>Actual M-Koba closing balance</label><input class="form-control mb-2" name="actual_balance" type="number" min="0" step=".01" required><label>Explanation / source of variance</label><textarea class="form-control mb-3" name="explanation" rows="4"></textarea><button class="btn btn-primary">Save reconciliation</button></form></div></div>
-<div class="col-lg-8"><div class="panel"><h5>Reconciliation history</h5><div class="table-responsive"><table class="table"><thead><tr><th>Date</th><th class="text-end">Expected</th><th class="text-end">Actual</th><th class="text-end">Difference</th><th>Status</th><th></th></tr></thead><tbody>{% for r in rows %}<tr><td>{{r.recon_date}}</td><td class="text-end">{{fmt(r.expected_balance)}}</td><td class="text-end">{{fmt(r.actual_balance)}}</td><td class="text-end {% if r.difference != 0 %}text-danger fw-semibold{% endif %}">{{fmt(r.difference)}}</td><td><span class="status">{{r.status}}</span></td><td>{% if r.status!='Approved' and user.role in ['Chairman','Administrator'] %}<form method="post" action="{{url_for('recon_approve',rid=r.id)}}"><button class="btn btn-sm btn-outline-success">Approve review</button></form>{% endif %}</td></tr>{% else %}<tr><td colspan="6">No reconciliations recorded.</td></tr>{% endfor %}</tbody></table></div><div class="note">M-Koba is treated as the group wallet. Expected balance starts with opening SHARE and SOCIAL collections, adds historic loan principal/interest receipts, deducts historic loan disbursements, then adds later posted cash inflows and deducts later posted cash outflows. A variance is recorded for review and is never automatically adjusted.</div></div></div></div>{% endblock %}
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "app.py").read_text()
+DASH = (ROOT / "templates" / "dashboard.html").read_text()
+RECON = (ROOT / "templates" / "reconciliation.html").read_text()
+OPENING = (ROOT / "templates" / "opening.html").read_text()
+CASH = (ROOT / "templates" / "cash_movements.html").read_text()
+
+def test_dashboard_always_shows_expected_mkoba_balance():
+    assert 'EXPECTED M-KOBA BALANCE' in DASH
+    assert 'cashflow=mkoba_cashflow(d)' in APP
+    assert 'cash=cashflow["closing"]' in APP
+
+def test_wallet_formula_includes_all_operational_cash_categories():
+    for category in ['"SHARE"', '"SOCIAL"', '"PENALTY"', '"LOAN_INTEREST"', '"LOAN_PRINCIPAL"']:
+        assert category in APP
+    assert 'elif t.category == "LOAN_DISBURSEMENT"' in APP
+    assert 'opening + inflows - outflows' in APP
+
+def test_reversals_reverse_cash_direction():
+    assert 'Transaction.status.in_(["Posted", "Reversal"])' in APP
+    assert 'if t.status == "Reversal"' in APP
+    assert 'direction = "OUT" if direction == "IN" else "IN"' in APP
+
+def test_snapshot_excludes_earlier_contribution_and_loan_history_from_later_cashflows():
+    assert 'Transaction.transaction_date > movement_start' in APP
+    assert 'CashMovement.movement_date > movement_start' in APP
+    assert 'def mkoba_opening_cash(snapshot):' in APP
+
+def test_opening_upload_does_not_accept_a_separate_manual_wallet_balance():
+    assert 'name="mkoba_opening"' not in OPENING
+    assert 'mpesa_opening=Decimal("0")' in APP
+
+def test_reconciliation_and_cash_ledger_share_same_calculation():
+    assert 'cashflow.inflows' in RECON
+    assert 'cashflow.outflows' in RECON
+    assert 'ledger=mkoba_cash_ledger(as_at)' in APP
+    assert 'Consolidated M-Koba cash ledger' in CASH
+
+def test_manual_cash_movements_cannot_duplicate_automatic_transaction_types():
+    assert 'Other receipt' in APP and 'Other payment' in APP
+    assert 'Do not re-enter shares, social, penalties, loan disbursements or loan repayments here.' in CASH
+    assert 'allowed[category]!=direction' in APP
+
+def test_manual_movements_before_or_on_opening_snapshot_are_rejected():
+    assert 'movement_date<=snapshot.opening_date' in APP

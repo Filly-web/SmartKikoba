@@ -1,6 +1,30 @@
-{% extends "base.html" %}{% block content %}<div class="page-heading"><div><div class="eyebrow">CREDIT MANAGEMENT</div><h2 class="page-title">Loans & Repayments</h2></div></div>
-<div class="row g-3">{% if user.role in ['Administrator','Chairman','Secretary','Treasurer'] %}<div class="col-lg-4"><div class="panel"><h5>Issue loan</h5><form method="post"><label>Member</label><select class="form-select mb-2" name="member_id">{% for m in members %}<option value="{{m.id}}">{{m.member_no}} · {{m.full_name}}</option>{% endfor %}</select><label>Principal (TZS)</label><input class="form-control mb-2" name="principal" type="number" min="1" step=".01" required><label>Flat interest rate (%)</label><input class="form-control mb-2" name="rate" type="number" min="0" step=".001" value="10" required><label>Monthly installments</label><input class="form-control mb-2" name="installments" type="number" min="1" max="60" value="6" required><label>Disbursement date</label><input class="form-control mb-2" name="disbursement_date" type="date" min="2026-11-01" value="{{today.isoformat()}}" required><label>First installment date</label><input class="form-control mb-3" name="first_due" type="date" required><button class="btn btn-primary">Create loan & schedule</button></form><div class="note mt-3">All flat interest is allocated to installment 1; principal is spread equally over all installments.</div></div></div>{% endif %}
-<div class="{% if user.role in ['Administrator','Chairman','Secretary','Treasurer'] %}col-lg-8{% else %}col-12{% endif %}"><div class="panel">{% for l in loans %}{% set ns=namespace(p=l.principal|float,i=l.interest_total|float) %}{% for s in l.schedules %}{% set ns.p=ns.p-s.principal_paid|float %}{% set ns.i=ns.i-s.interest_paid|float %}{% endfor %}
-<div class="loan-block"><div class="d-flex justify-content-between"><div><b>{{l.loan_no}}</b> · {{l.member.full_name}}<div class="small text-muted">TZS {{fmt(l.principal)}} · {{l.rate}}% flat · {{l.installments}} installments</div></div><span class="status">{{l.status}}</span></div><div class="my-2"><a class="btn btn-sm btn-outline-primary" href="{{url_for('loan_receipt',loan_id=l.id)}}">Download loan receipt &amp; repayment plan (PDF)</a></div>{% set sched=namespace(remaining=0,paid=0,overdue=0,next_due='',total_paid=0.0) %}{% for x in l.schedules %}{% set sched.total_paid=sched.total_paid+x.principal_paid|float+x.interest_paid|float %}{% if (x.principal_paid|float + x.interest_paid|float) >= (x.principal_due|float + x.interest_due|float) %}{% set sched.paid=sched.paid+1 %}{% else %}{% set sched.remaining=sched.remaining+1 %}{% if x.due_date < today %}{% set sched.overdue=sched.overdue+1 %}{% endif %}{% if not sched.next_due %}{% set sched.next_due=x.due_date.strftime('%d %b %Y') %}{% endif %}{% endif %}{% endfor %}<div class="row my-2"><div class="col">Principal outstanding<br><b>{{"%.2f"|format(ns.p)}}</b></div><div class="col">Interest outstanding<br><b>{{"%.2f"|format(ns.i)}}</b></div><div class="col">Instalments paid<br><b>{{sched.paid}}</b></div><div class="col">Instalments remaining<br><b>{{sched.remaining}}</b></div><div class="col">Total paid (TZS)<br><b>{{'%.2f'|format(sched.total_paid)}}</b></div><div class="col">Overdue instalments<br><b class="{% if sched.overdue %}text-danger{% endif %}">{{sched.overdue}}</b></div><div class="col">Next due date<br><b>{{sched.next_due or '—'}}</b></div></div>
-<div class="table-responsive"><table class="table table-sm"><thead><tr><th>#</th><th>Due</th><th>Principal</th><th>Interest</th><th>Paid (P/I)</th><th>Deadline status</th></tr></thead><tbody>{% for s in l.schedules %}<tr><td>{{s.installment_no}}</td><td>{{s.due_date}}</td><td>{{fmt(s.principal_due)}}</td><td>{{fmt(s.interest_due)}}</td><td>{{fmt(s.principal_paid)}} / {{fmt(s.interest_paid)}}</td><td>{% if (s.principal_paid|float + s.interest_paid|float) >= (s.principal_due|float + s.interest_due|float) %}<span class="text-success">Paid</span>{% elif s.due_date < today %}<span class="text-danger">Overdue</span>{% else %}<span class="text-muted">Due {{s.due_date.strftime('%d %b %Y')}}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
-{% if user.role in ['Administrator','Chairman','Secretary','Treasurer'] %}<form method="post" action="{{url_for('repay',loan_id=l.id)}}" class="row g-2 align-items-end"><div class="col-md-4"><label>Repayment amount</label><input class="form-control form-control-sm" name="amount" type="number" min=".01" step=".01" required></div><div class="col-md-4"><label>Payment date</label><input class="form-control form-control-sm" name="transaction_date" type="date" min="2026-11-01" value="{{today.isoformat()}}" required></div><div class="col-md-4"><button class="btn btn-sm btn-outline-primary">Allocate repayment</button></div></form>{% endif %}</div>{% else %}<p class="text-muted">No loans recorded.</p>{% endfor %}</div></div></div>{% endblock %}
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = (ROOT / "app.py").read_text()
+
+
+def test_dashboard_uses_one_latest_applicable_opening_batch():
+    assert 'snapshot = mkoba_snapshot(report_date)' in APP
+    assert 'OpeningBalance.query.filter_by(batch_id=snapshot.id)' in APP
+    assert 'OpeningBalance.query.join(OpeningBatch).filter(OpeningBatch.status=="Approved")' not in APP
+
+
+def test_dashboard_adds_only_transactions_after_opening_snapshot():
+    assert 'q = txn_query(report_date, member_id)' in APP
+    assert 'q = q.filter(Transaction.transaction_date > snapshot.opening_date)' in APP
+    assert 'Opening balances already include all member balances through the snapshot date.' in APP
+
+
+def test_share_social_and_loan_repayments_flow_into_dashboard_totals():
+    totals_block = APP.split('def totals(as_at=None, member_id=None):', 1)[1].split('\ndef loan_outstanding', 1)[0]
+    assert 'if t.category=="SHARE": data["share"] += money(t.amount)' in totals_block
+    assert 'elif t.category=="SOCIAL": data["social"] += money(t.amount)' in totals_block
+    assert 'elif t.category=="LOAN_PRINCIPAL": data["loan_principal"] -= money(t.amount)' in totals_block
+    assert 'elif t.category=="LOAN_INTEREST": data["loan_interest"] -= money(t.amount)' in totals_block
+
+
+def test_mkoba_cash_ledger_includes_post_snapshot_share_social_and_loan_receipts():
+    ledger = APP.split('def mkoba_cash_ledger(as_at):', 1)[1].split('\ndef mkoba_cashflow', 1)[0]
+    assert 'Transaction.transaction_date > movement_start' in ledger
+    assert '"SHARE", "SOCIAL", "PENALTY", "LOAN_INTEREST", "LOAN_PRINCIPAL"' in APP

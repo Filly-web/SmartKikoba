@@ -1,26 +1,34 @@
-# Render deployment note – requirements.txt
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+APP=(ROOT/"app.py").read_text(encoding="utf-8")
+BASE=(ROOT/"templates"/"base.html").read_text(encoding="utf-8")
+CONTRIB=(ROOT/"templates"/"contributions.html").read_text(encoding="utf-8")
 
-The `requirements.txt` file at the repository root must contain only pip package requirement lines. It must not contain Python source code such as `import os, secrets, csv, io, hashlib`.
+def test_separate_monthly_share_and_social_minimums_are_configurable():
+    assert '"minimum_share","minimum_social"' in APP
+    assert 'name="minimum_share"' in (ROOT/"templates"/"settings.html").read_text()
+    assert 'name="minimum_social"' in (ROOT/"templates"/"settings.html").read_text()
 
-For this release, the root `requirements.txt` is:
+def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_are_calculated():
+    assert 'request.form.getlist("weeks")' in APP
+    assert 'class ContributionWeekAllocation(db.Model)' in APP
+    assert 'max(Decimal("0"),due-paid)' in APP
+    assert 'ContributionWeekAllocation.query.filter_by' in APP
 
-```
-Flask>=3.0,<4
-Flask-SQLAlchemy>=3.1,<4
-Flask-Migrate>=4.0,<5
-Flask-WTF>=1.2,<2
-psycopg[binary]>=3.2,<4
-gunicorn>=22,<24
-openpyxl>=3.1,<4
-reportlab>=4.2,<5
-python-dotenv>=1.0,<2
-```
+def test_notification_tool_is_removed_and_portal_messages_remain():
+    assert 'class InAppNotification(db.Model)' not in APP
+    assert 'def notifications()' not in APP
+    assert 'dispatch_contribution_reminders' not in APP
+    assert 'send-contribution-reminders' not in APP
+    assert 'class PortalMessage(db.Model)' in APP
+    assert 'def messages()' in APP
+    assert 'notifications' not in BASE
+    assert 'messages' in BASE
 
-On GitHub, open the repository root, select `requirements.txt`, and replace its entire contents with the nine lines above. Save/commit the change. Do not rename `app.py` to `requirements.txt`, and do not paste Python imports into this file.
+def test_member_loan_repayment_remains_leader_only():
+    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer")' in APP.split('def repay(loan_id):',1)[0][-250:]
 
-Render settings:
-- Root Directory: blank (unless the application files are intentionally in a subdirectory; if so, set it to that exact subdirectory).
-- Build Command: `pip install -r requirements.txt`
-- Start Command: `flask --app wsgi.py init-db && gunicorn wsgi:app`
-
-Keep the existing production PostgreSQL database and environment variables. Do not reset or clear financial records.
+def test_member_financial_export_is_scoped_and_contains_opening_and_loan_details():
+    export=APP.split('def export_report():',1)[1].split('@app.route("/contributions/reports")',1)[0]
+    assert 'if u.role=="Member" and not mid: abort(403)' in export
+    assert 'Opening Balances' in export and 'Loan Position' in export and 'Contribution Transactions' in export

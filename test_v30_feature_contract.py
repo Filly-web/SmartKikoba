@@ -1,31 +1,42 @@
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 APP=(ROOT/"app.py").read_text(encoding="utf-8")
+DASH=(ROOT/"templates"/"dashboard.html").read_text(encoding="utf-8")
+OVERDUE=(ROOT/"templates"/"overdues.html").read_text(encoding="utf-8")
 BASE=(ROOT/"templates"/"base.html").read_text(encoding="utf-8")
-CONTRIB=(ROOT/"templates"/"contributions.html").read_text(encoding="utf-8")
 
-def test_separate_monthly_share_and_social_minimums_are_configurable():
-    assert '"minimum_share","minimum_social"' in APP
-    assert 'name="minimum_share"' in (ROOT/"templates"/"settings.html").read_text()
-    assert 'name="minimum_social"' in (ROOT/"templates"/"settings.html").read_text()
+def test_member_and_leader_dashboard_overdue_sections_exist():
+    assert "My Overdues" in DASH
+    assert "Members with Overdues" in DASH
+    assert "overdue_totals" in APP
 
-def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_are_calculated():
-    assert 'request.form.getlist("weeks")' in APP
-    assert 'class ContributionWeekAllocation(db.Model)' in APP
-    assert 'max(Decimal("0"),due-paid)' in APP
-    assert 'ContributionWeekAllocation.query.filter_by' in APP
+def test_overdue_logic_uses_due_dates_and_partial_balances():
+    assert "def overdue_obligations" in APP
+    assert "inst.due_date >= as_at" in APP
+    assert "principal_due + interest_due" in APP
+    assert "outstanding = max(Decimal(\"0\"), required - paid)" in APP
 
-def test_in_app_notifications_and_portal_messages_are_present():
-    assert 'class InAppNotification(db.Model)' in APP
-    assert 'class PortalMessage(db.Model)' in APP
-    assert 'def notifications()' in APP and 'def messages()' in APP
-    assert 'New loan application' in APP
-    assert "notifications" in BASE and "messages" in BASE
+def test_overdue_register_and_exports_exist():
+    assert '@app.route("/overdues")' in APP
+    assert '@app.route("/overdues/export.xlsx")' in APP
+    assert '@app.route("/overdues/export.pdf")' in APP
+    assert "Overdue obligation details" in OVERDUE
 
-def test_member_loan_repayment_remains_leader_only():
-    assert '@roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")' in APP.split('def repay(loan_id):',1)[0][-250:]
+def test_overdue_navigation_is_available():
+    assert "url_for('overdues')" in BASE
 
-def test_member_financial_export_is_scoped_and_contains_opening_and_loan_details():
-    export=APP.split('def export_report():',1)[1].split('@app.route("/contributions/reports")',1)[0]
-    assert 'if u.role=="Member" and not mid: abort(403)' in export
-    assert 'Opening Balances' in export and 'Loan Position' in export and 'Contribution Transactions' in export
+def test_overdues_are_not_added_to_mkoba():
+    assert "Overdue balances are obligations only" in (ROOT/"README.md").read_text(encoding="utf-8")
+
+
+def test_minimum_contribution_rates_are_versioned_by_effective_month():
+    assert "class ContributionMinimumHistory(db.Model)" in APP
+    assert "contribution_minimums_for_period" in APP
+    assert "minimum_effective_month" in (ROOT/"templates"/"settings.html").read_text(encoding="utf-8")
+    assert "must take effect from next month" in APP
+
+
+def test_overdue_register_supports_month_and_duration_filters():
+    assert "def filter_overdue_rows" in APP
+    assert "min_days" in OVERDUE and "max_days" in OVERDUE
+    assert "period" in OVERDUE
