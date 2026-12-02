@@ -2083,6 +2083,92 @@ def create_app():
             opening_row_count=opening_row_count,
         )
 
+    @app.route("/admin/clear-loans", methods=["GET", "POST"])
+    @roles_required("Administrator")
+    def clear_loans():
+        """Clear loan-only data while preserving members, contributions and other services."""
+        from sqlalchemy import inspect as sa_inspect, text as sa_text
+        from decimal import Decimal
+
+        def loan_counts():
+            return {
+                "loans": Loan.query.count(),
+                "installments": LoanInstallment.query.count(),
+                "applications": LoanApplication.query.count(),
+                "import_reviews": LoanImportReview.query.count(),
+                "loan_transactions": Transaction.query.filter(Transaction.loan_id.isnot(None)).count(),
+                "opening_loan_balances": db.session.query(func.count(OpeningBalance.id)).filter(
+                    (OpeningBalance.loan_principal != 0) | (OpeningBalance.loan_interest != 0)
+                ).scalar() or 0,
+            }
+
+        counts = loan_counts()
+        if request.method == "POST":
+            if request.form.get("confirmation", "").strip() != "CLEAR ALL LOAN RECORDS":
+                flash("Loan clear cancelled. Enter the exact confirmation phrase.", "danger")
+                return redirect(url_for("clear_loans"))
+            try:
+                connection = db.session.connection()
+                inspector = sa_inspect(connection)
+                schema = connection.execute(sa_text("SELECT current_schema()")).scalar()
+                if not schema:
+                    raise RuntimeError("Could not determine the active database schema. No data was changed.")
+                existing = set(inspector.get_table_names(schema=schema))
+                signatures = {
+                    "loan": {"loan_no", "member_id", "principal", "rate", "interest_total", "installments", "disbursement_date"},
+                    "loan_installment": {"loan_id", "installment_no", "due_date", "principal_due", "interest_due"},
+                    "loan_application": {"application_no", "member_id", "requested_amount", "purpose", "status"},
+                    "loan_import_review": {"workbook_hash", "filename", "findings", "status"},
+                    "transaction": {"reference", "member_id", "loan_id", "txn_type", "category", "amount", "transaction_date", "status", "reversed_by"},
+                    "opening_balance": {"batch_id", "member_id", "share", "social", "loan_principal", "loan_interest"},
+                }
+                # Fail closed if any expected table exists with an unexpected structure.
+                for table, required in signatures.items():
+                    if table in existing:
+                        actual = {col["name"] for col in inspector.get_columns(table, schema=schema)}
+                        if not required.issubset(actual):
+                            raise RuntimeError(f"Safety check stopped loan clearing: {schema}.{table} has an unexpected structure. No data was changed.")
+                loan_ids = [row[0] for row in db.session.query(Loan.id).all()]
+                loan_tx_ids = [row[0] for row in db.session.query(Transaction.id).filter(Transaction.loan_id.isnot(None)).all()]
+                protected_targets = {"loan", "loan_installment", "loan_application", "loan_import_review", "transaction"}
+                # Refuse to clear if an unknown/other-service table points at loan data.
+                allowed_internal = {"contribution_week_allocation"}
+                external = []
+                for table in existing - protected_targets - allowed_internal:
+                    for fk in inspector.get_foreign_keys(table, schema=schema):
+                        if fk.get("referred_schema") in (None, schema) and fk.get("referred_table") in protected_targets:
+                            external.append(f"{table} -> {fk.get('referred_table')}")
+                if external:
+                    raise RuntimeError("Safety check stopped loan clearing because an outside table references loan records (" + ", ".join(sorted(external)[:8]) + "). No data was changed.")
+
+                # Remove only allocation rows attached to loan-linked transactions, if any.
+                if loan_tx_ids and "contribution_week_allocation" in existing:
+                    actual = {col["name"] for col in inspector.get_columns("contribution_week_allocation", schema=schema)}
+                    if {"transaction_id"}.issubset(actual):
+                        ContributionWeekAllocation.query.filter(ContributionWeekAllocation.transaction_id.in_(loan_tx_ids)).delete(synchronize_session=False)
+
+                # Break self-references between original loan transactions and their reversals before deleting both.
+                if loan_tx_ids:
+                    Transaction.query.filter(Transaction.id.in_(loan_tx_ids)).update({Transaction.reversed_by: None}, synchronize_session=False)
+                    Transaction.query.filter(Transaction.loan_id.isnot(None)).delete(synchronize_session=False)
+
+                if loan_ids:
+                    LoanInstallment.query.filter(LoanInstallment.loan_id.in_(loan_ids)).delete(synchronize_session=False)
+                    Loan.query.filter(Loan.id.in_(loan_ids)).delete(synchronize_session=False)
+                LoanApplication.query.delete(synchronize_session=False)
+                LoanImportReview.query.delete(synchronize_session=False)
+
+                # Keep opening-balance batches and contribution balances; clear only their loan components.
+                OpeningBalance.query.update({OpeningBalance.loan_principal: Decimal("0.00"), OpeningBalance.loan_interest: Decimal("0.00")}, synchronize_session=False)
+                db.session.commit()
+                flash("Loan records cleared successfully. Members, users, contributions, SHARE/SOCIAL opening balances, group settings and unrelated service tables were preserved.", "success")
+                return redirect(url_for("clear_loans"))
+            except Exception as e:
+                db.session.rollback()
+                flash(f"Loan clearing was blocked or failed safely. All changes were rolled back. Details: {e}", "danger")
+                counts = loan_counts()
+        return render_template("clear_loans.html", counts=counts)
+
     @app.route("/admin/reset-operational-data",methods=["GET","POST"])
     @roles_required("Administrator")
     def reset_operational_data():
