@@ -36,8 +36,8 @@ def test_subsequent_cash_movements_are_added_after_opening_snapshot():
 
 def test_dashboard_and_reconciliation_explain_calculated_opening_position():
     assert "EXPECTED M-KOBA BALANCE" in DASH
-    assert "historic loan cash flows" in DASH
-    assert "historic loan cash flows" in RECON
+    assert "outstanding loan principal" in DASH
+    assert "M-Koba formula: SHARE + SOCIAL" in RECON
 
 
 def test_user_example_opening_wallet_balance_is_85000():

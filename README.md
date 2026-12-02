@@ -239,3 +239,13 @@ The Administrator Clear All Operational Data action uses an explicit SMART KIKOB
 - Goal progress is calculated automatically from posted SHARE and SOCIAL transactions dated from 1 January through today (or year-end for a completed past year). Reversed transactions and penalties are excluded. Leaders can view a selected member's goal and progress on the individual dashboard; only the member can set their own goal.
 - Successful login displays a personalized greeting: “Mambo Vipi, [First Name]! Karibu Visionaries Kikoba”.
 - No notification routes, tables, schema, reminder code or notification records are changed. No other-service tables are changed. Existing database records are preserved.
+
+## V3.2.20 update – M-Koba formula and monthly batch contributions
+
+The M-Koba dashboard and reconciliation expected balance now follow:
+
+`SHARE contributions + SOCIAL contributions - outstanding loan principal + realised loan interest actually collected`.
+
+Only collected interest counts as profit; unpaid interest and penalties are excluded. Outstanding loan balances are principal only. Reversed contribution, principal and interest entries are netted out.
+
+The Contributions & Penalties page now includes a Monthly Batch Contribution Upload. Download the Excel template, enter one row per member with SHARE and SOCIAL amounts, optionally specify the weeks covered, select the month/date and upload. Validation is performed for the complete workbook before posting. Posting is atomic; any error rolls back the whole batch. Identical month/date/data uploads are blocked to prevent duplicate posting.

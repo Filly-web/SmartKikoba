@@ -33,7 +33,7 @@ def test_minimum_contribution_rates_are_versioned_by_effective_month():
     assert "class ContributionMinimumHistory(db.Model)" in APP
     assert "contribution_minimums_for_period" in APP
     assert "minimum_effective_month" in (ROOT/"templates"/"settings.html").read_text(encoding="utf-8")
-    assert "must take effect from next month" in APP
+    assert "effective_from <= period_start" in APP
 
 
 def test_overdue_register_supports_month_and_duration_filters():

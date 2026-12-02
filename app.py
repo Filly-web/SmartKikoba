@@ -201,6 +201,17 @@ class MemberYearGoal(db.Model):
     member = db.relationship("Member")
     __table_args__ = (db.UniqueConstraint("member_id", "year", name="uq_member_year_goal"),)
 
+class MonthlyContributionBatch(db.Model):
+    """Idempotency register for uploaded monthly contribution workbooks."""
+    __tablename__ = "kikoba_monthly_contribution_batch"
+    id = db.Column(db.Integer, primary_key=True)
+    batch_ref = db.Column(db.String(50), unique=True, nullable=False)
+    period = db.Column(db.String(7), nullable=False, index=True)
+    file_hash = db.Column(db.String(64), unique=True, nullable=False)
+    row_count = db.Column(db.Integer, nullable=False, default=0)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
 class ContributionWeekAllocation(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     transaction_id = db.Column(db.Integer, db.ForeignKey("transaction.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -592,9 +603,51 @@ def mkoba_cashflow(as_at):
     return {"opening": opening, "inflows": inflows, "outflows": outflows,
             "closing": opening + inflows - outflows}
 
+def _net_posted_category(category, as_at, after_date=None, member_id=None):
+    """Net a category: posted receipts count positively and reversals negatively."""
+    q = Transaction.query.filter(Transaction.category == category,
+        Transaction.transaction_date <= as_at,
+        Transaction.status.in_(["Posted", "Reversal"]))
+    if after_date:
+        q = q.filter(Transaction.transaction_date > after_date)
+    if member_id:
+        q = q.filter(Transaction.member_id == member_id)
+    total = Decimal("0")
+    for txn in q.all():
+        total += money(txn.amount) if txn.status == "Posted" else -money(txn.amount)
+    return total
+
+def mkoba_balance_components(as_at, member_id=None):
+    """M-Koba net fund position: SHARE + SOCIAL - unpaid principal + interest collected.
+
+    Only actual SHARE/SOCIAL contributions are included (not penalties). Loan
+    interest is profit only when collected. Unpaid interest and penalties are
+    excluded. Outstanding loans are principal only.
+    """
+    snapshot = mkoba_snapshot(as_at)
+    opening = opening_position(member_id, snapshot)
+    movement_start = snapshot.opening_date if snapshot else None
+    # Opening SHARE/SOCIAL are cumulative through the approved snapshot. Apply
+    # later posted entries and reversals without counting pre-snapshot history twice.
+    share = opening.get("share", Decimal("0")) + _net_posted_category("SHARE", as_at, movement_start, member_id)
+    social = opening.get("social", Decimal("0")) + _net_posted_category("SOCIAL", as_at, movement_start, member_id)
+    # Opening loan principal is the unpaid principal at the snapshot date.
+    # Without a snapshot, derive it from all recorded disbursements less principal paid.
+    if snapshot:
+        principal = opening.get("loan_principal", Decimal("0"))
+    else:
+        principal = Decimal("0")
+    principal += _net_posted_category("LOAN_DISBURSEMENT", as_at, movement_start, member_id)
+    principal -= _net_posted_category("LOAN_PRINCIPAL", as_at, movement_start, member_id)
+    principal = max(principal, Decimal("0"))
+    realised_profit = _net_posted_category("LOAN_INTEREST", as_at, None, member_id)
+    balance = share + social - principal + realised_profit
+    return {"share": share, "social": social, "outstanding_principal": principal,
+            "realised_profit": realised_profit, "balance": balance}
+
 def expected_mkoba(as_at):
-    """Expected M-Koba wallet balance; this is cash, not net assets or member funds."""
-    return mkoba_cashflow(as_at)["closing"]
+    """M-Koba balance per the group net-fund formula, not wallet cashflow."""
+    return mkoba_balance_components(as_at)["balance"]
 
 # Backward-compatible internal alias for existing integrations.
 def expected_mpesa(as_at):
@@ -651,11 +704,12 @@ def create_app():
         member_options = Member.query.filter_by(active=True).order_by(Member.member_no).all() if u.role != "Member" else []
         t=totals(d,mid)
         loans=Loan.query.filter_by(member_id=mid).all() if mid else Loan.query.all()
-        principal=sum((loan_outstanding(l)[0] for l in loans),Decimal("0"))
+        mkoba_components=mkoba_balance_components(d, mid)
+        principal=mkoba_components["outstanding_principal"]
         interest=sum((loan_outstanding(l)[1] for l in loans),Decimal("0"))
-        interest_realised=sum((money(x.amount) for x in txn_query(d,mid).filter_by(category="LOAN_INTEREST").all()),Decimal("0"))
+        interest_realised=mkoba_components["realised_profit"]
         cashflow=mkoba_cashflow(d)
-        cash=cashflow["closing"]
+        cash=mkoba_components["balance"]
         members=Member.query.filter_by(active=True).count() if not mid else 1
         overdue_rows=overdue_obligations(d, mid)
         overdue_summary=overdue_member_summary(overdue_rows)
@@ -699,7 +753,7 @@ def create_app():
         year_goal_remaining = max(Decimal("0"), year_goal_target-year_goal_actual)
         year_goal_percent = min(100, float((year_goal_actual/year_goal_target*100) if year_goal_target else 0))
         return render_template("dashboard.html",t=t,loans=loans,principal=principal,interest=interest,
-            interest_realised=interest_realised,cash=cash,cashflow=cashflow,members=members,as_at=d,
+            interest_realised=interest_realised,cash=cash,cashflow=cashflow,mkoba_components=mkoba_components,members=members,as_at=d,
             overdue_rows=overdue_rows,overdue_summary=overdue_summary,overdue_totals=overdue_totals,
             member_options=member_options,selected_member=selected_member,individual_weeks=individual_weeks,
             individual_totals=individual_totals,individual_principal=individual_principal,individual_interest=individual_interest,
@@ -822,6 +876,104 @@ def create_app():
         else:
             db.session.delete(m); db.session.commit(); flash("Member deleted.","success")
         return redirect(url_for("members"))
+    @app.route("/contributions/monthly-template.xlsx")
+    @login_required
+    def monthly_contribution_template():
+        if current_user().role == "Member": abort(403)
+        wb = Workbook(); ws = wb.active; ws.title = "Monthly Contributions"
+        ws.append(["Member No", "SHARE Amount", "SOCIAL Amount", "SHARE Weeks Covered", "SOCIAL Weeks Covered", "Reference (optional)", "Description (optional)"])
+        ws.append(["V001", 80000, 20000, "1,2,3,4", "1,2,3,4", "BANK-REF-001", "November monthly contribution"])
+        ws.append(["V002", 80000, 0, "1,2,3,4", "", "", "SHARE contribution only"])
+        ws.freeze_panes = "A2"
+        for col, width in {"A":18,"B":20,"C":20,"D":24,"E":24,"F":28,"G":38}.items(): ws.column_dimensions[col].width=width
+        out=io.BytesIO(); wb.save(out); out.seek(0)
+        return send_file(out,as_attachment=True,download_name="SMART_KIKOBA_Monthly_Contribution_Upload_Template.xlsx",mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+    @app.route("/contributions/monthly-upload",methods=["POST"])
+    @login_required
+    def monthly_contribution_upload():
+        if current_user().role == "Member": abort(403)
+        uploaded=request.files.get("file")
+        if not uploaded or not uploaded.filename:
+            flash("Select the completed monthly contribution Excel workbook.","danger"); return redirect(url_for("contributions"))
+        try:
+            period=request.form.get("period","").strip()
+            if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])",period): raise ValueError("Select a valid contribution month.")
+            txn_date=date.fromisoformat(request.form.get("transaction_date", ""))
+            if txn_date.strftime("%Y-%m") != period: raise ValueError("Transaction date must fall within the selected contribution month.")
+            if txn_date < date(2026,11,1): raise ValueError("Monthly batch upload is available for November 2026 onward. Earlier records belong in the historical opening import.")
+            snap=mkoba_snapshot(date.today())
+            if snap and txn_date <= snap.opening_date: raise ValueError("The transaction date is on or before the approved opening snapshot; do not duplicate opening balances.")
+            raw=uploaded.read()
+            if not raw: raise ValueError("The uploaded workbook is empty.")
+            wb=load_workbook(io.BytesIO(raw),data_only=True)
+            ws=wb["Monthly Contributions"] if "Monthly Contributions" in wb.sheetnames else wb.active
+            headers={str(c.value or "").strip():i for i,c in enumerate(ws[1])}
+            required=["Member No","SHARE Amount","SOCIAL Amount"]
+            missing=[h for h in required if h not in headers]
+            if missing: raise ValueError("Missing required columns: " + ", ".join(missing))
+            def cell(row,name,default=None):
+                idx=headers.get(name)
+                return row[idx] if idx is not None and idx<len(row) else default
+            def parse_weeks(value, amount, label):
+                if amount <= 0: return []
+                if value is None or str(value).strip()=="": return [1,2,3,4]
+                parts=re.split(r"[,; ]+",str(value).strip())
+                try: weeks=sorted({int(x) for x in parts if x})
+                except Exception: raise ValueError(f"{label}: weeks must be entered as 1,2,3,4.")
+                if not weeks or any(x not in (1,2,3,4) for x in weeks): raise ValueError(f"{label}: select weeks 1 to 4 only.")
+                return weeks
+            prepared=[]; seen=set(); row_errors=[]
+            for rowno,row in enumerate(ws.iter_rows(min_row=2,values_only=True),start=2):
+                member_no=str(cell(row,"Member No","") or "").strip()
+                if not member_no: continue
+                if member_no in seen: row_errors.append(f"Row {rowno}: duplicate member number {member_no}."); continue
+                seen.add(member_no)
+                member=Member.query.filter_by(member_no=member_no,active=True).first()
+                if not member: row_errors.append(f"Row {rowno}: active member {member_no} was not found."); continue
+                try:
+                    share=money(cell(row,"SHARE Amount",0)); social=money(cell(row,"SOCIAL Amount",0))
+                    if share < 0 or social < 0 or (share == 0 and social == 0): raise ValueError("enter a positive SHARE or SOCIAL amount; negative/zero rows are not accepted")
+                    share_weeks=parse_weeks(cell(row,"SHARE Weeks Covered"),share,f"Row {rowno} SHARE")
+                    social_weeks=parse_weeks(cell(row,"SOCIAL Weeks Covered"),social,f"Row {rowno} SOCIAL")
+                    ref=str(cell(row,"Reference (optional)","") or "").strip()
+                    desc=str(cell(row,"Description (optional)","") or "").strip() or f"Monthly contribution {period}"
+                    if len(ref)>25: raise ValueError("reference is too long (maximum 25 characters)")
+                    prepared.append({"member":member,"share":share,"social":social,"share_weeks":share_weeks,"social_weeks":social_weeks,"ref":ref,"description":desc,"rowno":rowno})
+                except Exception as exc: row_errors.append(f"Row {rowno} ({member_no}): {exc}")
+            if row_errors: raise ValueError(" | ".join(row_errors[:12]))
+            if not prepared: raise ValueError("No member contribution rows were found in the workbook.")
+            canonical_rows = sorted(prepared, key=lambda x: x["member"].member_no)
+            canonical = period + "|" + txn_date.isoformat() + "|" + "|".join(
+                f"{x['member'].member_no}:{x['share']}:{x['social']}:{','.join(map(str,x['share_weeks']))}:{','.join(map(str,x['social_weeks']))}:{x['ref']}:{x['description']}"
+                for x in canonical_rows)
+            file_hash=hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+            if MonthlyContributionBatch.query.filter_by(file_hash=file_hash).first(): raise ValueError("This monthly contribution data has already been uploaded. It was not posted again.")
+            batch_ref="MCB-"+period.replace("-","")+"-"+secrets.token_hex(4).upper()
+            batch=MonthlyContributionBatch(batch_ref=batch_ref,period=period,file_hash=file_hash,row_count=len(prepared),created_by=current_user().id)
+            db.session.add(batch); db.session.flush()
+            created=0
+            for item in prepared:
+                for category,amount,weeks in (("SHARE",item["share"],item["share_weeks"]),("SOCIAL",item["social"],item["social_weeks"])):
+                    if amount <= 0: continue
+                    suffix=category
+                    ref=(item["ref"]+"-"+str(item["member"].id)+"-"+suffix) if item["ref"] else f"{batch_ref}-{item['member'].id}-{suffix}"
+                    if Transaction.query.filter_by(reference=ref).first(): raise ValueError(f"Reference {ref} already exists. No rows were posted.")
+                    cp=ContributionPeriod.query.filter_by(period=period).first()
+                    if not cp: cp=ContributionPeriod(period=period); db.session.add(cp); db.session.flush()
+                    tx=Transaction(reference=ref,member_id=item["member"].id,period_id=cp.id,txn_type="Receipt",category=category,
+                        amount=amount,transaction_date=txn_date,description=f"{item['description']} · batch {batch_ref}",created_by=current_user().id)
+                    db.session.add(tx); db.session.flush(); created+=1
+                    allocation=(amount/Decimal(len(weeks))).quantize(CENT,rounding=ROUND_HALF_UP); distributed=Decimal("0")
+                    for idx,wk in enumerate(weeks):
+                        part=amount-distributed if idx==len(weeks)-1 else allocation; distributed+=part
+                        db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=item["member"].id,period=period,category=category,week_no=wk,amount=part))
+            db.session.commit()
+            flash(f"Monthly contribution batch {batch_ref} posted successfully: {len(prepared)} members and {created} SHARE/SOCIAL transactions for {period}.","success")
+        except Exception as exc:
+            db.session.rollback(); flash(f"Monthly contribution upload failed. No rows were posted: {exc}","danger")
+        return redirect(url_for("contributions"))
+
     @app.route("/contributions",methods=["GET","POST"])
     @login_required
     def contributions():
@@ -1964,6 +2116,7 @@ def create_app():
             try:
                 contribution_rows = []
                 opening_batches = []
+                monthly_batch_count = 0
                 if scope in {"contributions", "both"}:
                     # Select all original SHARE/SOCIAL entries dated in the chosen
                     # month, whether still Posted or already Reversed. Then include
@@ -1997,6 +2150,8 @@ def create_app():
                             paired_reversals = reversal_query.filter(or_(*reversal_conditions)).all()
                             seen_ids = {row.id for row in contribution_rows}
                             contribution_rows.extend(row for row in paired_reversals if row.id not in seen_ids)
+                if scope in {"contributions", "both"}:
+                    monthly_batch_count = MonthlyContributionBatch.query.filter_by(period=period).delete(synchronize_session=False)
                 if scope in {"opening_balances", "both"}:
                     opening_batches = OpeningBatch.query.filter(
                         OpeningBatch.opening_date >= start,
@@ -2024,6 +2179,8 @@ def create_app():
                     parts.append(f"{len(contribution_rows)} SHARE/SOCIAL contribution entries")
                 if scope in {"opening_balances", "both"}:
                     parts.append(f"{len(opening_batches)} opening balance batch(es)")
+                if scope in {"contributions", "both"}:
+                    parts.append(f"{monthly_batch_count} monthly upload record(s)")
                 flash(
                     f"Cleared {' and '.join(parts)} for {period}. Existing member profiles, member login accounts and all loan records were retained.",
                     "success",
@@ -2212,6 +2369,7 @@ def create_app():
                     "mpesa_reconciliation": {"recon_date", "expected_balance", "actual_balance", "difference", "status"},
                     "portal_message": {"sender_user_id", "recipient_member_id", "subject", "body", "created_at"},
                     "contribution_period": {"period", "financial_year", "deadline_day", "minimum_amount", "share_pct", "social_pct"},
+                    "kikoba_monthly_contribution_batch": {"batch_ref", "period", "file_hash", "row_count", "created_by", "created_at"},
                 }
                 targets = set()
                 for table, required in required_columns.items():
