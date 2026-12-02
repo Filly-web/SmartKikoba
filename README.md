@@ -226,3 +226,16 @@ The in-portal Notifications menu/page, notification creation hooks, reminder dis
 - Monthly SHARE and SOCIAL minimums apply from the selected effective month until superseded by another effective-dated setting.
 - Overdue calculations and monthly contribution views use the rate effective for each month, so prior months can be corrected without rewriting later rate history.
 - No notification functionality or notification database schema is changed by this update.
+
+
+## Shared PostgreSQL database safety
+
+The Administrator Clear All Operational Data action uses an explicit SMART KIKOBA operational-table allowlist. It does not enumerate-and-delete every database table. It preserves member and user accounts, settings, contribution minimum history, notification tables, unknown tables, and tables used by other web services. If another service shares the exact same SMART KIKOBA tables rather than using separate tables/schema, those shared rows cannot be distinguished by table name alone; isolate that service with its own PostgreSQL schema/database or tenant identifier before using destructive clearing.
+
+## V3.2.16 – Leader contribution report choice, member annual goals and welcome
+- Leaders and administrators can explicitly choose **Full group report** or **Individual member report** in Contribution Reports. Individual exports require a selected member; group exports include all members and group totals.
+- Individual PDF contribution reports now include a transaction-level schedule with actual transaction date, category, amount, reference and description. Excel retains its transaction detail worksheet.
+- Members can set or revise their own annual contribution goal (SHARE + SOCIAL). A new `member_year_goal` table stores one target per member and year; the existing `init-db` command creates this additive table without altering existing financial tables.
+- Goal progress is calculated automatically from posted SHARE and SOCIAL transactions dated from 1 January through today (or year-end for a completed past year). Reversed transactions and penalties are excluded. Leaders can view a selected member's goal and progress on the individual dashboard; only the member can set their own goal.
+- Successful login displays a personalized greeting: “Mambo Vipi, [First Name]! Karibu Visionaries Kikoba”.
+- No notification routes, tables, schema, reminder code or notification records are changed. No other-service tables are changed. Existing database records are preserved.

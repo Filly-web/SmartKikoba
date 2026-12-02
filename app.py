@@ -189,6 +189,18 @@ class ContributionMinimumHistory(db.Model):
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
+class MemberYearGoal(db.Model):
+    """A member's voluntary annual SHARE + SOCIAL contribution target."""
+    __tablename__ = "kikoba_member_year_goal"
+    id = db.Column(db.Integer, primary_key=True)
+    member_id = db.Column(db.Integer, db.ForeignKey("member.id", ondelete="CASCADE"), nullable=False, index=True)
+    year = db.Column(db.Integer, nullable=False, index=True)
+    target_amount = db.Column(db.Numeric(14,2), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    member = db.relationship("Member")
+    __table_args__ = (db.UniqueConstraint("member_id", "year", name="uq_member_year_goal"),)
+
 class ContributionWeekAllocation(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     transaction_id = db.Column(db.Integer, db.ForeignKey("transaction.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -671,22 +683,64 @@ def create_app():
             "share":sum((x["outstanding"] for x in overdue_rows if x["kind"]=="SHARE"),Decimal("0")),
             "social":sum((x["outstanding"] for x in overdue_rows if x["kind"]=="SOCIAL"),Decimal("0"))}
         overdue_totals["total"]=overdue_totals["loan"]+overdue_totals["share"]+overdue_totals["social"]
+        goal_member = selected_member if u.role != "Member" else (db.session.get(Member, u.member_id) if u.member_id else None)
+        goal_year = request.args.get("goal_year", type=int) or d.year
+        if goal_year < 2020 or goal_year > 2100: goal_year = d.year
+        year_goal = MemberYearGoal.query.filter_by(member_id=goal_member.id, year=goal_year).first() if goal_member else None
+        year_goal_target = money(year_goal.target_amount) if year_goal else Decimal("0")
+        year_start, year_end = date(goal_year,1,1), date(goal_year,12,31)
+        goal_actual_end = min(date.today(), year_end)
+        year_goal_actual = Decimal("0")
+        if goal_member and year_start <= goal_actual_end:
+            goal_txns = Transaction.query.filter(Transaction.member_id==goal_member.id,
+                Transaction.status=="Posted", Transaction.category.in_(["SHARE","SOCIAL"]),
+                Transaction.transaction_date>=year_start, Transaction.transaction_date<=goal_actual_end).all()
+            year_goal_actual = sum((money(x.amount) for x in goal_txns), Decimal("0"))
+        year_goal_remaining = max(Decimal("0"), year_goal_target-year_goal_actual)
+        year_goal_percent = min(100, float((year_goal_actual/year_goal_target*100) if year_goal_target else 0))
         return render_template("dashboard.html",t=t,loans=loans,principal=principal,interest=interest,
             interest_realised=interest_realised,cash=cash,cashflow=cashflow,members=members,as_at=d,
             overdue_rows=overdue_rows,overdue_summary=overdue_summary,overdue_totals=overdue_totals,
             member_options=member_options,selected_member=selected_member,individual_weeks=individual_weeks,
-            individual_totals=individual_totals,individual_principal=individual_principal,individual_interest=individual_interest)
+            individual_totals=individual_totals,individual_principal=individual_principal,individual_interest=individual_interest,
+            goal_member=goal_member,goal_year=goal_year,year_goal=year_goal,year_goal_target=year_goal_target,
+            year_goal_actual=year_goal_actual,year_goal_remaining=year_goal_remaining,year_goal_percent=year_goal_percent)
     @app.route("/login",methods=["GET","POST"])
     def login():
         if request.method=="POST":
             u=User.query.filter_by(username=request.form.get("username","").strip(),active=True).first()
             if u and u.check_password(request.form.get("password","")):
                 session.clear(); session["user_id"]=u.id
+                first_name=(u.full_name or u.username).strip().split()[0]
+                flash(f"Mambo Vipi, {first_name}! Karibu Visionaries Kikoba 🎉", "success")
                 return redirect(url_for("home"))
             flash("Invalid username or password.","danger")
         return render_template("login.html")
     @app.route("/logout")
     def logout(): session.clear(); return redirect(url_for("login"))
+    @app.route("/my-year-goal", methods=["POST"])
+    @login_required
+    def save_my_year_goal():
+        u=current_user()
+        if u.role != "Member" or not u.member_id:
+            abort(403)
+        try:
+            year=int(request.form.get("year", date.today().year))
+            target=money(request.form.get("target_amount", "0"))
+            if year < 2020 or year > 2100 or target <= 0 or target > Decimal("999999999999.99"):
+                raise ValueError
+        except Exception:
+            flash("Enter a valid year and a positive annual contribution goal.", "danger")
+            return redirect(url_for("home"))
+        goal=MemberYearGoal.query.filter_by(member_id=u.member_id, year=year).first()
+        if goal:
+            goal.target_amount=target
+        else:
+            db.session.add(MemberYearGoal(member_id=u.member_id, year=year, target_amount=target))
+        db.session.commit()
+        flash(f"Your {year} contribution goal has been saved. Your progress will update automatically as SHARE and SOCIAL contributions are posted.", "success")
+        return redirect(url_for("home", goal_year=year))
+
     @app.route("/members",methods=["GET","POST"])
     @roles_required("Administrator","Chairman","Secretary","Treasurer","Accountant")
     def members():
@@ -1473,7 +1527,13 @@ def create_app():
     def contribution_reports():
         u=current_user()
         if u.role=="Member" and not u.member_id: abort(403)
-        return render_template("contribution_reports.html",members=Member.query.filter_by(active=True).order_by(Member.member_no).all())
+        report_type=request.args.get("report_type", "individual" if request.args.get("member_id") else "group")
+        if report_type not in {"group", "individual"}: abort(400)
+        selected_member_id=request.args.get("member_id", type=int)
+        if u.role=="Member":
+            report_type="individual"; selected_member_id=u.member_id
+        return render_template("contribution_reports.html",members=Member.query.filter_by(active=True).order_by(Member.member_no).all(),
+            report_type=report_type, selected_member_id=selected_member_id)
 
     def contribution_report_rows(start=None, end=None, member_id=None):
         q=Transaction.query.filter(Transaction.status=="Posted",Transaction.category.in_(["SHARE","SOCIAL","PENALTY"]))
@@ -1492,7 +1552,10 @@ def create_app():
             end=date.fromisoformat(end_s) if end_s else None
             if start and end and start>end: raise ValueError("Start date must not be after end date.")
         except ValueError as e: abort(400,description=str(e))
-        mid=u.member_id if u.role=="Member" else request.args.get("member_id",type=int)
+        report_type="individual" if u.role=="Member" else request.args.get("report_type", "individual" if request.args.get("member_id") else "group")
+        if report_type not in {"group", "individual"}: abort(400)
+        mid=u.member_id if u.role=="Member" else (request.args.get("member_id",type=int) if report_type=="individual" else None)
+        if report_type=="individual" and not mid: abort(400, description="Select a member for an individual report.")
         rows=contribution_report_rows(start,end,mid)
         wb=Workbook(); ws=wb.active; ws.title="Contribution Summary"
         ws.append(["VISIONARIES SMART KIKOBA","Contribution Report"])
@@ -1518,7 +1581,7 @@ def create_app():
                     sums[key]["SHARE"]+=money(ob.share); sums[key]["SOCIAL"]+=money(ob.social)
         for (no,name),v in sorted(sums.items()):
             ws.append([no,name,float(v["SHARE"]),float(v["SOCIAL"]),float(v["PENALTY"]),float(sum(v.values()))])
-        ws.append(["GROUP TOTAL","",sum(float(v["SHARE"]) for v in sums.values()),sum(float(v["SOCIAL"]) for v in sums.values()),sum(float(v["PENALTY"]) for v in sums.values()),sum(float(sum(v.values())) for v in sums.values())])
+        ws.append(["MEMBER TOTAL" if mid else "GROUP TOTAL","",sum(float(v["SHARE"]) for v in sums.values()),sum(float(v["SOCIAL"]) for v in sums.values()),sum(float(v["PENALTY"]) for v in sums.values()),sum(float(sum(v.values())) for v in sums.values())])
         detail=wb.create_sheet("Transaction Details")
         detail.append(["Date","Member No","Member Name","Category","Amount (TZS)","Reference","Description"])
         for x in rows: detail.append([x.transaction_date.isoformat(),x.member.member_no if x.member else "",x.member.full_name if x.member else "",x.category,float(x.amount),x.reference,x.description or ""])
@@ -1547,12 +1610,15 @@ def create_app():
             end=date.fromisoformat(request.args["end"]) if request.args.get("end") else None
             if start and end and start>end: raise ValueError()
         except ValueError: abort(400)
-        mid=u.member_id if u.role=="Member" else request.args.get("member_id",type=int)
+        report_type="individual" if u.role=="Member" else request.args.get("report_type", "individual" if request.args.get("member_id") else "group")
+        if report_type not in {"group", "individual"}: abort(400)
+        mid=u.member_id if u.role=="Member" else (request.args.get("member_id",type=int) if report_type=="individual" else None)
         if u.role=="Member" and not mid: abort(403)
+        if report_type=="individual" and not mid: abort(400, description="Select a member for an individual report.")
         rows=contribution_report_rows(start,end,mid)
         buff=io.BytesIO(); pdf=canvas.Canvas(buff,pagesize=A4); width,height=A4
         y=height-48; pdf.setFont("Helvetica-Bold",15); pdf.drawString(40,y,"VISIONARIES SMART KIKOBA")
-        y-=22; pdf.setFont("Helvetica-Bold",11); pdf.drawString(40,y,"CONTRIBUTION REPORT")
+        y-=22; pdf.setFont("Helvetica-Bold",11); pdf.drawString(40,y,"INDIVIDUAL CONTRIBUTION REPORT" if mid else "FULL GROUP CONTRIBUTION REPORT")
         y-=18; pdf.setFont("Helvetica",9); pdf.drawString(40,y,f"Period: {start or 'All dates'} to {end or date.today()}")
         y-=28; pdf.setFont("Helvetica-Bold",8)
         headers=[("Member",40),("SHARE",290),("SOCIAL",365),("PENALTY",440),("TOTAL",515)]
@@ -1580,6 +1646,23 @@ def create_app():
             pdf.drawString(40,y,name[:40])
             for cat,xpos in [("SHARE",290),("SOCIAL",365),("PENALTY",440)]: pdf.drawRightString(xpos+35,y,fmt(v[cat]))
             pdf.drawRightString(555,y,fmt(sum(v.values()))); y-=15
+        if mid:
+            if y < 100: pdf.showPage(); y=height-50
+            y-=18; pdf.setFont("Helvetica-Bold",10); pdf.drawString(40,y,"INDIVIDUAL CONTRIBUTION TRANSACTIONS")
+            y-=18; pdf.setFont("Helvetica-Bold",8)
+            for heading,xpos in [("Date",40),("Category",112),("Amount (TZS)",205),("Reference",305),("Description",420)]: pdf.drawString(xpos,y,heading)
+            y-=10; pdf.line(40,y,555,y); y-=14; pdf.setFont("Helvetica",7)
+            for tx in rows:
+                if y < 55:
+                    pdf.showPage(); y=height-50; pdf.setFont("Helvetica-Bold",8)
+                    for heading,xpos in [("Date",40),("Category",112),("Amount (TZS)",205),("Reference",305),("Description",420)]: pdf.drawString(xpos,y,heading)
+                    y-=10; pdf.line(40,y,555,y); y-=14; pdf.setFont("Helvetica",7)
+                pdf.drawString(40,y,tx.transaction_date.strftime("%d/%m/%Y"))
+                pdf.drawString(112,y,(tx.category or "")[:14])
+                pdf.drawRightString(280,y,fmt(tx.amount))
+                pdf.drawString(305,y,(tx.reference or "")[:20])
+                pdf.drawString(420,y,(tx.description or "")[:32])
+                y-=13
         pdf.save(); buff.seek(0)
         label=(start.isoformat() if start else "ALL")+"_to_"+(end.isoformat() if end else "TODAY")
         return send_file(buff,mimetype="application/pdf",as_attachment=True,download_name=f"Visionaries_Contribution_Report_{label}.pdf")
@@ -2003,39 +2086,78 @@ def create_app():
     @app.route("/admin/reset-operational-data",methods=["GET","POST"])
     @roles_required("Administrator")
     def reset_operational_data():
-        if request.method=="POST":
-            if request.form.get("confirmation")!="CLEAR ALL GROUP DATA":
-                flash("Reset cancelled. Type the exact confirmation phrase to proceed.","danger")
+        """Safely clear only verified SMART KIKOBA operational tables.
+
+        Fail closed if table ownership cannot be established or if another
+        table (including another service) has a foreign key into a target.
+        Never delete member/user/configuration tables or unknown tables.
+        """
+        if request.method == "POST":
+            if request.form.get("confirmation") != "CLEAR SMART KIKOBA OPERATIONAL DATA":
+                flash("Reset cancelled. Enter the exact confirmation phrase.", "danger")
                 return redirect(url_for("reset_operational_data"))
             try:
-                # Preserve authentication, configuration and the effective-dated
-                # contribution minimum history. Clear every other table in a
-                # database-discovered child-before-parent order. This also
-                # handles legacy tables (for example contribution_obligation)
-                # that may exist in PostgreSQL but are not mapped in this build.
                 from sqlalchemy import inspect as sa_inspect, text as sa_text
                 connection = db.session.connection()
                 inspector = sa_inspect(connection)
-                table_names = inspector.get_table_names()
-                protected = {"user", "setting", "contribution_minimum_history"}
-                # User.member_id points to Member, so detach accounts first.
-                if "user" in table_names and "member" in table_names:
-                    user_cols = {c["name"] for c in inspector.get_columns("user")}
-                    if "member_id" in user_cols:
-                        connection.execute(sa_text("UPDATE \"user\" SET member_id = NULL"))
-                # Build child -> parent dependencies from the live database,
-                # not only ORM metadata, so old schema tables are included.
-                children = {name: set() for name in table_names}
-                for child in table_names:
-                    for fk in inspector.get_foreign_keys(child):
+                schema = connection.execute(sa_text("SELECT current_schema()")).scalar()
+                if not schema:
+                    raise RuntimeError("Could not determine the active database schema; no data was changed.")
+                existing_tables = set(inspector.get_table_names(schema=schema))
+
+                # Exact allowlist plus distinctive column signatures. Legacy
+                # tables without a verifiable current signature are deliberately
+                # excluded rather than guessed to belong to this application.
+                required_columns = {
+                    "contribution_week_allocation": {"transaction_id", "member_id", "period", "category", "week_no", "amount"},
+                    "transaction": {"reference", "member_id", "loan_id", "txn_type", "category", "amount", "transaction_date", "status"},
+                    "loan_installment": {"loan_id", "installment_no", "due_date", "principal_due", "interest_due"},
+                    "loan_application": {"application_no", "member_id", "requested_amount", "purpose", "preferred_network", "mobile_number", "status"},
+                    "loan_import_review": {"workbook_hash", "filename", "findings", "status"},
+                    "loan": {"loan_no", "member_id", "principal", "rate", "interest_total", "installments", "disbursement_date"},
+                    "opening_balance": {"batch_id", "member_id", "share", "social", "loan_principal"},
+                    "opening_batch": {"batch_ref", "opening_date", "mpesa_opening", "status"},
+                    "cash_movement": {"movement_date", "category", "amount", "direction", "description", "status"},
+                    "mpesa_reconciliation": {"recon_date", "expected_balance", "actual_balance", "difference", "status"},
+                    "portal_message": {"sender_user_id", "recipient_member_id", "subject", "body", "created_at"},
+                    "contribution_period": {"period", "financial_year", "deadline_day", "minimum_amount", "share_pct", "social_pct"},
+                }
+                targets = set()
+                for table, required in required_columns.items():
+                    if table in existing_tables:
+                        actual = {col["name"] for col in inspector.get_columns(table, schema=schema)}
+                        if not required.issubset(actual):
+                            raise RuntimeError(
+                                f"Safety check stopped the reset: table {schema}.{table} does not match "
+                                "the expected SMART KIKOBA structure. No data was changed."
+                            )
+                        targets.add(table)
+
+                # A non-target table referencing any target could be damaged by
+                # a cascading delete. Stop before deleting anything in that case.
+                external_references = []
+                for table in existing_tables - targets:
+                    for fk in inspector.get_foreign_keys(table, schema=schema):
+                        if fk.get("referred_schema") in (None, schema) and fk.get("referred_table") in targets:
+                            external_references.append(f"{table} -> {fk.get('referred_table')}")
+                if external_references:
+                    details = ", ".join(sorted(external_references)[:8])
+                    raise RuntimeError(
+                        "Safety check stopped the reset because tables outside the SMART KIKOBA "
+                        f"allowlist reference operational tables ({details}). No data was changed."
+                    )
+
+                # Build child-before-parent order using only verified targets.
+                children = {name: set() for name in targets}
+                for child in targets:
+                    for fk in inspector.get_foreign_keys(child, schema=schema):
+                        ref_schema = fk.get("referred_schema")
                         parent = fk.get("referred_table")
-                        if parent in children and parent != child:
+                        if ref_schema in (None, schema) and parent in targets and parent != child:
                             children[parent].add(child)
                 ordered, visiting, visited = [], set(), set()
                 def visit(table):
-                    if table in visited or table in protected:
-                        return
-                    if table in visiting:
+                    if table in visited or table in visiting:
                         return
                     visiting.add(table)
                     for child in sorted(children.get(table, ())):
@@ -2043,28 +2165,27 @@ def create_app():
                     visiting.remove(table)
                     visited.add(table)
                     ordered.append(table)
-                # Visiting every parent recursively yields dependent tables first.
-                for table in sorted(table_names):
+                for table in sorted(targets):
                     visit(table)
+
                 preparer = db.engine.dialect.identifier_preparer
+                quoted_schema = preparer.quote_schema(schema)
                 for table in ordered:
-                    quoted = preparer.quote(table)
-                    connection.execute(sa_text(f"DELETE FROM {quoted}"))
-                # Keep administrator accounts active; deactivate other logins
-                # while retaining their records for controlled re-assignment.
-                if "user" in table_names:
-                    user_table = preparer.quote("user")
-                    role_col = preparer.quote("role")
-                    active_col = preparer.quote("active")
-                    connection.execute(sa_text(
-                        f"UPDATE {user_table} SET {active_col} = FALSE WHERE {role_col} != 'Administrator'"
-                    ))
+                    quoted_table = preparer.quote(table)
+                    connection.execute(sa_text(f"DELETE FROM {quoted_schema}.{quoted_table}"))
+
                 db.session.commit()
                 session.clear()
-                flash("Operational records and member profiles have been cleared. Administrator accounts, system settings and contribution-rate history were retained; non-administrator accounts were deactivated.","success")
+                flash(
+                    "SMART KIKOBA operational records have been cleared. Member profiles, all user/login accounts, "
+                    "group settings, contribution-rate history, annual goals, notification records and all "
+                    "tables outside the verified SMART KIKOBA allowlist were preserved.",
+                    "success",
+                )
                 return redirect(url_for("login"))
             except Exception as e:
-                db.session.rollback(); flash(f"Reset failed; database transaction was rolled back. No partial reset was committed. Details: {e}","danger")
+                db.session.rollback()
+                flash(f"Reset blocked or failed safely. The transaction was rolled back; no partial reset was committed. Details: {e}", "danger")
         return render_template("reset_data.html")
 
     @app.cli.command("init-db")
