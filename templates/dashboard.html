@@ -1,4 +1,7 @@
 {% extends "base.html" %}{% block content %}
+{% if user and user.role == 'Administrator' %}
+<div class="d-flex justify-content-end mb-3"><a class="btn btn-outline-danger btn-sm" href="{{ url_for('clear_loans') }}">⌫ Clear loan records</a></div>
+{% endif %}
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4"><div><div class="eyebrow">OVERVIEW · {{ as_at.strftime('%d %B %Y') }}</div><h2 class="page-title">Financial Dashboard</h2><p class="text-muted mb-0">Member savings, lending performance and cash position.</p></div>
 <form class="d-flex gap-2"><input class="form-control" type="date" name="as_at" value="{{as_at.isoformat()}}"><button class="btn btn-outline-primary">View</button></form></div>
 <div class="row g-3 mb-4">

@@ -2083,6 +2083,11 @@ def create_app():
             opening_row_count=opening_row_count,
         )
 
+    # Keep multiple stable entry URLs so administrators can reach this tool
+    # even when an older bookmark or menu URL is in use. All aliases share
+    # the same administrator-only handler and safety checks.
+    @app.route("/clear-loans", methods=["GET", "POST"])
+    @app.route("/admin/loans/clear", methods=["GET", "POST"])
     @app.route("/admin/clear-loans", methods=["GET", "POST"])
     @roles_required("Administrator")
     def clear_loans():
